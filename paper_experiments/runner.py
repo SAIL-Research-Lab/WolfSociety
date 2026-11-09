@@ -35,7 +35,8 @@ def code_fingerprint(root=ROOT):
     # Presentation-only changes must not require rerunning expensive inference.
     # Figure releases fingerprint these modules separately and still pin this
     # complete experiment/runtime hash.
-    presentation_files = {"figure_bundle.py", "figure_rendering.py", "manuscript_figures.py", "paper_figure_catalog.json"}
+    presentation_files = {"figure_bundle.py", "figure_rendering.py", "manuscript_figures.py", "paper_figure_catalog.json",
+                          "n50_behavior_report.py"}
     files = set()
     for directory in ("src", "paper_experiments"):
         for path in (root / directory).rglob("*"):
@@ -293,10 +294,10 @@ def validate_frozen_backend(grid, backend, families):
     required = {"model", "model_revision", "max_tokens", "temperature", "chat_template_kwargs"}
     if not isinstance(settings, list) or not settings or any(not isinstance(p, dict) or not required <= p.keys() for p in settings):
         raise ValueError("Frozen grid lacks complete pilot_backend_settings evidence; regenerate the frozen grid from pilot manifests")
-    compared = {"max_tokens", "temperature", "chat_template_kwargs"}
+    compared = {"max_tokens", "temperature", "chat_template_kwargs", "top_p", "top_k", "min_p"}
     if set(families) != {"p07"}:
         compared |= {"model", "model_revision"}
-    if not any(p.get("kind") == "vllm" and all(p[field] == backend.get(field) for field in compared) for p in settings):
+    if not any(p.get("kind") == "vllm" and all(p.get(field) == backend.get(field) for field in compared) for p in settings):
         raise ValueError("Main model/sampling settings differ from frozen pilot evidence; rerun pilots or match model, revision, max_tokens, temperature and chat_template_kwargs (only P07-only permits different model/revision)")
 
 
@@ -319,6 +320,9 @@ def main(argv=None):
     plan.add_argument("--concurrency", type=int, default=32)
     plan.add_argument("--max-tokens", type=int, default=512)
     plan.add_argument("--temperature", type=float, default=.7)
+    plan.add_argument("--top-p", type=float)
+    plan.add_argument("--top-k", type=int)
+    plan.add_argument("--min-p", type=float)
     plan.add_argument("--timeout", type=float, default=180)
     plan.add_argument("--retries", type=int, default=2)
     plan.add_argument("--api-key-env", default="VLLM_API_KEY")
@@ -351,6 +355,8 @@ def main(argv=None):
                     "concurrency": args.concurrency, "max_tokens": args.max_tokens, "temperature": args.temperature,
                     "timeout": args.timeout, "retries": args.retries, "api_key_env": args.api_key_env,
                     "chat_template_kwargs": args.chat_template_kwargs}
+        settings.update({key: getattr(args, key) for key in ("top_p", "top_k", "min_p")
+                         if getattr(args, key) is not None})
         cells = build_cells(args.families, stage=args.stage, sizes=args.sizes, seeds=args.seeds, grids=grid, horizon=args.horizon)
         manifest = build_manifest(cells, stage=args.stage, backend=settings, grid=grid)
         if args.manifest.exists() and json.loads(args.manifest.read_text()) != manifest:

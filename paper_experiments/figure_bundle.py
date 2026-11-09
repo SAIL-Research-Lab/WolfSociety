@@ -34,7 +34,7 @@ FIGURES = {
     "fig3_finite_size_scaling": ("fig3_finite_size_scaling.pdf", "result", ["p01"]),
     "fig4_intervention_effects": ("fig4_intervention_effects.pdf", "result", ["p04"]),
 }
-POLICY_FIELDS = ("model", "model_revision", "temperature", "max_tokens", "chat_template_kwargs")
+POLICY_FIELDS = ("model", "model_revision", "temperature", "max_tokens", "chat_template_kwargs", "top_p", "top_k", "min_p")
 
 
 def figure_code_fingerprint():
@@ -172,6 +172,9 @@ def _validate_population_evidence(row, run_dir):
             "structured_outputs": {"json": ACTION_SCHEMA}}
         if row["backend"].get("chat_template_kwargs") is not None:
             payload["chat_template_kwargs"] = row["backend"]["chat_template_kwargs"]
+        for key in ("top_p", "top_k", "min_p"):
+            if row["backend"].get(key) is not None:
+                payload[key] = row["backend"][key]
         payload_hash = hashlib.sha256(canonical(payload).encode()).hexdigest()
         if audit.get("payload_sha256") != payload_hash or any(a.get("payload_sha256") != payload_hash for a in attempts):
             raise ValueError("Generation payload/retry hash differs from the recorded request")

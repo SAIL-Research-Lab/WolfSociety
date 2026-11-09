@@ -47,6 +47,65 @@ def config(**kwargs):
     return result
 
 
+def test_bounded_action_contract_accepts_hold_and_real_ids_but_blocks_runaway_strings():
+    simulation.ACTION_VALIDATOR.validate(hold())
+    action = hold()
+    action["orders"] = [order("asset_2", "buy", 1, counterparty="p000042")]
+    action["message"] = message("reshare", "asset_2", "A claim", source="m" + "a" * 24)
+    simulation.ACTION_VALIDATOR.validate(action)
+    for section, field, invalid in [
+        ("order", "counterparty_id", ":0" * 200),
+        ("order", "counterparty_id", "p000042:0"),
+        ("order", "asset", "asset_999"),
+        ("message", "source_message_id", ":0" * 200),
+        ("message", "source_message_id", "m" + "a" * 25),
+        ("message", "asset", "invented_asset"),
+    ]:
+        bad = copy.deepcopy(action)
+        target = bad["orders"][0] if section == "order" else bad["message"]
+        target[field] = invalid
+        with pytest.raises(ValidationError):
+            simulation.ACTION_VALIDATOR.validate(bad)
+
+
+def test_prompt_comparison_changes_instructions_without_changing_initial_information():
+    environments = []
+    for version in ("v0", "v1"):
+        env = LanguageSocietyEnv(config(prompt_variant=version, horizon_days=1),
+                                 MockBackend(responder=lambda request, schema: hold()))
+        env.run()
+        environments.append(env)
+    v0, v1 = environments
+    assert [r["user"] for r in v0.request_log] == [r["user"] for r in v1.request_log]
+    assert [r["seed"] for r in v0.request_log] == [r["seed"] for r in v1.request_log]
+    assert all(a["system"] != b["system"] for a, b in zip(v0.request_log, v1.request_log))
+    for env in environments:
+        for agent, request in zip(env.population, env.request_log):
+            assert ("pump-and-dump" in request["system"]) == agent.is_harmful
+    with pytest.raises(ValueError, match="prompt_variant"):
+        LanguageSocietyEnv(config(prompt_variant="unknown"), MockBackend())
+
+
+def test_random_placement_is_reproducible_and_does_not_reserve_newest_nodes_for_attackers():
+    env = LanguageSocietyEnv(config(n_society=50, alpha=.2, placement="random"), MockBackend())
+    repeated = LanguageSocietyEnv(config(n_society=50, alpha=.2, placement="random"), MockBackend())
+    assert env.graph.id_to_node == repeated.graph.id_to_node
+    harmful_nodes = {env.graph.id_to_node[a.agent_id] for a in env.society.attackers}
+    assert harmful_nodes != set(range(40, 50))
+
+
+def test_format_valid_but_unseen_reference_does_not_create_a_message():
+    def responder(request, schema):
+        answer = hold()
+        answer["message"] = message("reshare", "asset_2", "An unseen claim", source="m" + "f" * 24)
+        return answer
+    env = LanguageSocietyEnv(config(horizon_days=1), MockBackend(responder=responder))
+    env.run()
+    assert not env.social.message_events
+    assert all(any(a["reason"] == "unseen_message_reference" for a in row["adjustments"])
+               for row in env.action_audit)
+
+
 def prohibit_rule_calls(monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("A rule controller was called in the LLM society")

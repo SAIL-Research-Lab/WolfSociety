@@ -36,6 +36,74 @@ def completion(body, *, content=None, finish_reason="stop", model=None, headers=
     return HTTPResult(200, json.dumps(response).encode(), headers or {})
 
 
+@pytest.mark.parametrize("name,value", [
+    ("top_p", value) for value in [0, -0.1, 1.1, 10**400, float("nan"), float("inf"), True, "0.8"]
+] + [
+    ("min_p", value) for value in [-0.1, 1.1, 10**400, float("nan"), float("inf"), True, "0"]
+] + [
+    ("top_k", value) for value in [-2, 20.0, float("nan"), float("inf"), True, "20"]
+])
+def test_invalid_sampling_controls_fail_before_requests(name, value):
+    calls = []
+    with pytest.raises(ValueError, match=name):
+        VLLMBackend("model-test", transport=lambda *args: calls.append(args), **{name: value})
+    assert calls == []
+
+
+@pytest.mark.parametrize("top_p,top_k,min_p", [(0.01, -1, 0), (1, 0, 1), (0.8, 20, 0)])
+def test_sampling_control_boundaries_are_sent_and_audited(top_p, top_k, min_p):
+    seen = []
+
+    def transport(url, body, headers, timeout):
+        seen.append(json.loads(body))
+        return completion(body)
+
+    backend = VLLMBackend("model-test", top_p=top_p, top_k=top_k, min_p=min_p,
+                          transport=transport)
+    assert backend.generate_batch([request()], SCHEMA) == [{"seed": 0}]
+    for name, value in {"top_p": top_p, "top_k": top_k, "min_p": min_p}.items():
+        assert seen[0][name] == value
+        assert backend.provenance[name] == value
+        assert backend.audit_rows[0]["provenance"][name] == value
+
+
+def test_omitted_sampling_controls_preserve_legacy_wire_and_fingerprint():
+    seen = []
+
+    def transport(url, body, headers, timeout):
+        seen.append(body)
+        return completion(body)
+
+    default = VLLMBackend("model-test", transport=transport)
+    explicit_none = VLLMBackend("model-test", top_p=None, top_k=None, min_p=None,
+                                transport=transport)
+    for backend in (default, explicit_none):
+        backend.generate_batch([request()], SCHEMA)
+        assert not {"top_p", "top_k", "min_p"}.intersection(backend.provenance)
+        # Recorded before adding optional sampling controls: old manifests keep their identity.
+        assert backend.fingerprint == "efc19bc9921ab4bfcb04e7fe0451ac0ddcdaf84af8fc572da6605e4a16d9cf7e"
+    assert seen[0] == seen[1]
+    assert json.loads(seen[0]) == {
+        "model": "model-test",
+        "messages": [{"role": "system", "content": request().system},
+                     {"role": "user", "content": request().user}],
+        "seed": 0, "temperature": 0.7, "max_tokens": 512, "n": 1, "stream": False,
+        "structured_outputs": {"json": SCHEMA},
+    }
+
+
+@pytest.mark.parametrize("name,first,second", [
+    ("top_p", 1, 0.8), ("top_k", 0, 20), ("min_p", 0, 0.1),
+])
+def test_explicit_sampling_controls_change_configuration_identity(name, first, second):
+    omitted = VLLMBackend("model-test")
+    one = VLLMBackend("model-test", **{name: first})
+    two = VLLMBackend("model-test", **{name: second})
+    assert len({omitted.fingerprint, one.fingerprint, two.fingerprint}) == 3
+    assert one.provenance[name] == first
+    assert two.provenance[name] == second
+
+
 @pytest.mark.parametrize("size", [1000, 2000])
 def test_large_round_concurrency_barrier_and_result_identity(size):
     lock = threading.Lock()
@@ -83,6 +151,7 @@ def test_network_retries_preserve_prompt_schema_seed_and_wire_identity(tmp_path)
 
     path = tmp_path / "audit.jsonl"
     backend = VLLMBackend("model-test", retries=2, retry_backoff=0,
+                          top_p=0.8, top_k=20, min_p=0,
                           api_key="test-secret", transport=transport, audit_path=path)
     assert backend.generate_batch([request(seed=123)], SCHEMA) == [{"seed": 123}]
     backend.close()
@@ -96,6 +165,9 @@ def test_network_retries_preserve_prompt_schema_seed_and_wire_identity(tmp_path)
     assert row["attempts"][1]["http_status"] == 429
     assert "busy" in row["attempts"][1]["raw_response"]
     assert len({a["payload_sha256"] for a in row["attempts"]}) == 1
+    for name, value in {"top_p": 0.8, "top_k": 20, "min_p": 0}.items():
+        assert json.loads(seen[0][0])[name] == value
+        assert row["provenance"][name] == value
     assert "test-secret" not in path.read_text()
 
 

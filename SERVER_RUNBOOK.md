@@ -530,3 +530,53 @@ python -m paper_experiments.runner run --manifest runs/main-p01/main.manifest.js
 代码和脚本能支持新的实证协议；是否出现临界转变、LLM 与规则是否不同、语言是否
 改变机制，必须由真实实验决定。历史探索及先前论文附录依赖见
 [归档说明](legacy_experiments/README.md) 与 [原稿实验映射](legacy_experiments/final_paper_experiment_catalog.json)。
+
+## 9. N=50 原始提示与优化提示的探索性对照
+
+`paper_experiments.n50_prompt_study` 单独规划 S1、50 人、30 轮，每个 LLM
+agent 每轮调用一次。K 为 `0,1,2,3,5,8,12,20`，不把取整到相同 K 的比例
+重复算成独立条件。单一 N 不能检验有限尺寸指数或规模效应。
+
+- calibration：seeds 2101–2103，原始 v0 和当前 numerical rule 对照；
+  48 episodes，其中 36,000 次 LLM 生成。
+- evaluation：seeds 3101–3103，同 seed 的 v0/v1 和一份共享 rule 对照；
+  72 episodes，其中 72,000 次 LLM 生成。v1 是一次预先写定的提示澄清，
+  不根据评价结果反复优化；无差异或未出现转折也是应保留的结果。
+- v0 原文保留；v1 明确角色偏好、订单单位、共享预算、JSON 字段、引用和事实记忆。
+  两版采用同一输出 schema、观察、资金、随机落点、模型和采样设置。
+- 新协议为合法 ID 使用定长正则。vLLM 0.33 的 xgrammar 不支持同一字段
+  同时设置 pattern 和 maxLength，故不重复声明该长度限制。
+- 本轮明确采用 temperature=.7、top_p=.8、top_k=20、min_p=0、
+  enable_thinking=false、max_tokens=2048、concurrency=32；这些参数进入
+  manifest、请求哈希和 provenance。服务仍为 8192 context / 64 active sequences。
+- `placement=random` 已修复为固定 seed 的真实随机节点映射；旧顺序落点、
+  无界 ID 的 pilot 不与本轮混合。角色信号噪声与攻击者五倍初始财富仍保留。
+
+先用包含 `kind/model/model_revision/base_url/concurrency/max_tokens/temperature/
+top_p/top_k/min_p/timeout/retries/api_key_env/chat_template_kwargs` 的 backend JSON
+规划独立目录。JSON 不保存密码或 API key；key 仅通过指定环境变量读取。
+
+```bash
+python -m paper_experiments.n50_prompt_study plan --phase calibration \
+  --backend-json backend.json --manifest study/calibration.manifest.json
+python -m paper_experiments.n50_prompt_study plan --phase evaluation \
+  --backend-json backend.json --manifest study/evaluation.manifest.json
+python -m paper_experiments.runner run --manifest study/calibration.manifest.json \
+  --output study/calibration --limit 1
+```
+
+校准计划首集是 K=5、seed2101。确认 1500 次真实决策完整后，去掉 `--limit 1`
+继续同一 manifest；已完成首集自动跳过。输出失败应保留并停止，不能反复重新
+采样直到成功。协议修复使用新目录和新 manifest。原始 protocol 的 HTTP 400
+兼容性失败保存在 `runs/n50-prompt-study-20261109`，修复后运行目录为
+`runs/n50-prompt-study-20261109-v2`，tmux 会话为 `wolf-n50`。
+
+```bash
+python -m paper_experiments.n50_prompt_study report --run-dir REAL_RUN_DIR \
+  --output NEW_REPORT_DIR
+python -m paper_experiments.n50_behavior_report --run-dir REAL_RUN_DIR
+```
+
+报告分别记录失败、待运行、完整且通过覆盖校验的 episode。旧 collapse 与独立
+市场终点并列；角色统计包含请求与实际执行、仓位预算裁剪、显式消息动作、按资产
+净成交和重复文本。3 seeds 的二值概率只有四档，不作精确阈值或显著性承诺。

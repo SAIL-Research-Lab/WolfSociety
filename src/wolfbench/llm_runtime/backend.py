@@ -202,6 +202,8 @@ class VLLMBackend:
     credentials are omitted. If an audit path is supplied, rows are flushed
     immediately when each logical request finishes, including failed batches.
     Use ``retain_audit_rows=False`` with a path for long experiments.
+    Optional sampling controls are omitted from requests and provenance when
+    ``None`` to preserve the identity of existing experiment configurations.
     """
 
     simulated = False
@@ -213,6 +215,8 @@ class VLLMBackend:
         self, model: str, base_url: str = "http://127.0.0.1:8000/v1", *,
         concurrency: int = 64, request_timeout: float = 120.0,
         retries: int = 2, max_tokens: int = 512, temperature: float = 0.7,
+        top_p: float | None = None, top_k: int | None = None,
+        min_p: float | None = None,
         api_key: str | None = None, audit_path: str | Path | None = None,
         model_revision: str | None = None,
         chat_template_kwargs: dict[str, Any] | None = None,
@@ -232,6 +236,19 @@ class VLLMBackend:
                 raise ValueError(f"{label} must be a finite number")
             if not math.isfinite(value) or (value <= 0 if positive else value < 0):
                 raise ValueError(f"{label} must be {'positive' if positive else 'nonnegative'}")
+        for label, value in [("top_p", top_p), ("min_p", min_p)]:
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (float, int)):
+                raise ValueError(f"{label} must be a finite number")
+            lower_ok = value > 0 if label == "top_p" else value >= 0
+            if not lower_ok or value > 1 or not math.isfinite(value):
+                interval = "(0, 1]" if label == "top_p" else "[0, 1]"
+                raise ValueError(f"{label} must be in {interval}")
+        if top_k is not None:
+            # vLLM accepts both 0 and the legacy -1 value to disable top-k.
+            if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < -1:
+                raise ValueError("top_k must be an integer >= -1")
         parsed = urlsplit(base_url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ValueError("base_url must be an HTTP(S) URL")
@@ -247,6 +264,9 @@ class VLLMBackend:
         self.retries = retries
         self.max_tokens = max_tokens
         self.temperature = float(temperature)
+        self.top_p = float(top_p) if top_p is not None else None
+        self.top_k = top_k
+        self.min_p = float(min_p) if min_p is not None else None
         self.api_key = api_key
         self.model_revision = model_revision
         self.chat_template_kwargs = copy.deepcopy(chat_template_kwargs)
@@ -288,6 +308,10 @@ class VLLMBackend:
             "response_cache": False,
             "reproducibility": "seeded; pin server/hardware and validate batch invariance",
         }
+        for name in ("top_p", "top_k", "min_p"):
+            value = getattr(self, name)
+            if value is not None:
+                config[name] = value
         config["configuration_sha256"] = _sha(_canonical(config))
         return config
 
@@ -334,6 +358,10 @@ class VLLMBackend:
             "max_tokens": self.max_tokens, "n": 1, "stream": False,
             "structured_outputs": {"json": schema},
         }
+        for name in ("top_p", "top_k", "min_p"):
+            value = getattr(self, name)
+            if value is not None:
+                payload[name] = value
         if self.chat_template_kwargs is not None:
             payload["chat_template_kwargs"] = self.chat_template_kwargs
         return payload

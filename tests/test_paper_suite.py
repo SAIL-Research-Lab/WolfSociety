@@ -215,7 +215,8 @@ def test_real_main_preserves_frozen_sampling_and_requires_evidence():
     changed_transport = {**settings, "base_url": "http://second-host/v1", "concurrency": 64}
     validate_frozen_backend(grid, changed_transport, {"p01"})
     for name, changed in [("model", "model-b"), ("model_revision", "rev-b"), ("max_tokens", 1024),
-                          ("temperature", .8), ("chat_template_kwargs", {"enable_thinking": True})]:
+                          ("temperature", .8), ("chat_template_kwargs", {"enable_thinking": True}),
+                          ("top_p", .8), ("top_k", 20), ("min_p", 0.)]:
         with pytest.raises(ValueError, match="differ from frozen"):
             validate_frozen_backend(grid, {**settings, name: changed}, {"p01"})
     for old_grid in [{}, {"pilot_backend_settings": []}, {"pilot_backend_settings": [{"kind": "vllm", "model": "model-a"}]}]:
