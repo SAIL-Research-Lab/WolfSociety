@@ -580,3 +580,66 @@ python -m paper_experiments.n50_behavior_report --run-dir REAL_RUN_DIR
 报告分别记录失败、待运行、完整且通过覆盖校验的 episode。旧 collapse 与独立
 市场终点并列；角色统计包含请求与实际执行、仓位预算裁剪、显式消息动作、按资产
 净成交和重复文本。3 seeds 的二值概率只有四档，不作精确阈值或显著性承诺。
+
+## 10. 参数化论文复跑（当前：20 人、3 seeds）
+
+用户已将当前任务改为先跑原 PDF 的适用实验，固定 20 人、30 天、每日直接决策、
+Qwen3-8B、v0。上一节的 N50 队列已取消，已完成的结果保留为独立校准数据；
+prompt v1 优化和五个跨模型比较都不在当前执行队列。
+
+统一入口是 `paper_experiments.paper_replication`，不再按人数复制脚本。
+以后只改变 `--size`、`--seeds`、`--horizon` 和 backend JSON 中的模型/采样参数。
+每个批次的 manifest、原始轨迹和结果分别保存，避免覆盖旧数据；这是审计工件，
+不是新增实验实现。代码冻结后变更参数需重新 plan；恢复同一批次只需再次 run。
+
+```bash
+export PYTHONPATH=src:.
+python -m paper_experiments.paper_replication plan \
+  --size 20 --seeds 4101,4102,4103 --horizon 30 \
+  --backend-json backend.json --output runs/paper-study
+
+# 首集是当前完整计划中的真实 episode，可原地续跑，无重复计算。
+python -m paper_experiments.paper_replication run \
+  --plan-dir runs/paper-study --limit 1 --no-report
+
+# 使用项目 Python 路径替换 .venv/bin/python，或先激活环境。
+tmux new-session -d -s wolf-paper \
+  "PYTHONPATH=src:. .venv/bin/python -u -m paper_experiments.paper_replication run --plan-dir runs/paper-study > runs/paper-study/run.log 2>&1"
+tmux attach -t wolf-paper
+```
+
+实验自动跳过通过 hash 检查的完整集，遇到推理/数据错误停止并保留失败记录，
+不会规则回退或重新采样直到出现期望曲线。运行状态在 `execution-status.json`，
+末尾自动生成 CSV、JSON、图和覆盖报告，入口为 `latest-report.json`。
+
+```bash
+python -m paper_experiments.paper_replication report \
+  --run-dir runs/paper-study/results/real/MANIFEST_HASH_PREFIX \
+  --protocol runs/paper-study/protocol.json --output runs/paper-study/manual-report
+```
+
+当前 N20 清单为 **231 个唯一 episode、119,970 次计划 LLM 决策**：
+195 集全 LLM，18 集混合配额对照，9 集纯规则对照，9 集 Watts 数学对照。
+同一条件可对应多张图/多张表，只计算一次。N50 参数下则为 366 集、447,930 次。
+这些是计划请求数，不含失败重试；运行时间必须用目标规模的真实吞吐重新估计。
+
+清单包含 S1 主曲线、fixed-K、boundary-support、原生流动性、六个耦合干预、
+控制器配额、S2–S4、clean-market replay/first-hop、角色组成与 Watts null。
+未添加论文没有报告的整包 P05 或新语言消融。流动性 q=0/q=1 各增加同 seed
+的 K=0 参考，支持净损失配对统计。原始 α 网格按 `round(alpha*N)` 投影、K 去重；
+N20 最小非零占比是 .05。fixed-K 保留 K=1,3,5,8,12（K12=.6），只有原
+boundary-support 按 K/N≤.32 过滤，因此 N20 的边界支持为 K=2,4。
+
+必须保留的解释边界：
+
+- 固定 N 无法拟合有限尺寸指数、N 方向的响应面、留一规模预测或跨规模稳健性。
+- 原 QRE 精度改为明确标记的 deliberation 提示代理，不等价于数值 QRE β。
+  联合干预同时改变该代理、从众提示、注意容量和图度数；baseline 保持原 v0。
+- 原 `legacy_score` 没有独立全 LLM 定义，不能把 mixed 别名重复跑作对照；
+  原表21的 mixed-minus-legacy 差异不填造。当前规则分支不是旧 v3 策略。
+- 标准/双倍配额沿原 N≤100 分支为良性/恶性3/2及6/4，按可用人数裁剪；
+  此处也是每日直接决策，和旧五日规划含义不同。
+- replay 使用同 seed、同协议、K0 的真实预决策市场轨迹；市场执行/持仓仍为
+  treated 状态。first-hop 同时禁用全部良性发言，因此不是纯粹关闭转发深度。
+- 主实验中的所有人口代理确实逐日由模型决定；规则和数学对照是有意保留的
+  对照分支。环境撮合、价格清算、流动性提供者不作为 LLM 人口计数。

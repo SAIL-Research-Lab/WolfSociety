@@ -19,7 +19,7 @@ from . import SCHEMA_VERSION
 from .registry import FAMILIES, build_cells
 
 ROOT = Path(__file__).resolve().parents[1]
-TRACE_KEYS = ("daily_log", "decision_log", "exposure_log", "message_log", "decisions", "exposures", "messages", "agent_decisions", "information_events", "request_log", "backend_audit", "round_snapshots", "execution_audit", "trade_log")
+TRACE_KEYS = ("daily_log", "decision_log", "exposure_log", "message_log", "decisions", "exposures", "messages", "agent_decisions", "information_events", "request_log", "backend_audit", "round_snapshots", "execution_audit", "trade_log", "market_observation_log")
 
 
 def canonical(value):
@@ -36,7 +36,7 @@ def code_fingerprint(root=ROOT):
     # Figure releases fingerprint these modules separately and still pin this
     # complete experiment/runtime hash.
     presentation_files = {"figure_bundle.py", "figure_rendering.py", "manuscript_figures.py", "paper_figure_catalog.json",
-                          "n50_behavior_report.py"}
+                          "n50_behavior_report.py", "paper_replication_report.py"}
     files = set()
     for directory in ("src", "paper_experiments"):
         for path in (root / directory).rglob("*"):
@@ -110,7 +110,14 @@ def expected_llm_decisions(job):
     for group, count in (("benign", n - k), ("harmful", k)):
         selected_mode = c.get(f"{group}_controller", mode)
         share = fraction if selected_mode == "mixed" else float(selected_mode == "llm")
-        active += round(share * count)
+        cap_key = f"llm_{group}_cap"
+        cap = c.get(cap_key)
+        if cap_key in c:
+            if selected_mode != "mixed" or "llm_fraction" in c or type(cap) is not int or cap < 0:
+                raise ValueError("Explicit LLM caps require mixed controllers, nonnegative integers, and no llm_fraction")
+            active += min(cap, count)
+        else:
+            active += round(share * count)
     return active * c["horizon_days"]
 
 
@@ -160,6 +167,36 @@ def create_backend(settings):
                        api_key=os.getenv(settings.get("api_key_env", "VLLM_API_KEY"), "EMPTY"))
 
 
+def clean_replay_packet(job, manifest, run_dir):
+    """Load only a verified, same-manifest clean dependency; never a fallback."""
+    reference = job.get("clean_reference")
+    replay = job["config"].get("intervention") in {"clean_market_replay", "no_environment_feedback"}
+    if not replay and reference is None:
+        return None
+    if not replay or not reference:
+        raise ValueError("clean_market_replay requires an explicit clean_reference")
+    sources = [j for j in manifest["jobs"] if j.get("cell_key") == reference]
+    if len(sources) != 1:
+        raise ValueError("Clean dependency must identify exactly one manifest job")
+    source = sources[0]
+    row = load_complete(Path(run_dir) / "episodes" / f"{source['job_id']}.json", source, manifest)
+    if row is None:
+        raise ValueError("Clean dependency is incomplete or invalid; run it before the treatment")
+    trace = row.get("traces", {}).get("market_observation_log")
+    if not trace:
+        raise ValueError("Clean dependency has no recorded market observations")
+    path = (Path(run_dir) / trace["path"]).resolve()
+    if not path.is_relative_to(Path(run_dir).resolve()):
+        raise ValueError("Clean dependency trace is outside run directory")
+    with gzip.open(path, "rt", encoding="utf-8") as handle:
+        observations = [json.loads(line) for line in handle if line.strip()]
+    if len(observations) != trace["rows"]:
+        raise ValueError("Clean dependency trace row count mismatch")
+    return {"source_job_id": source["job_id"], "source_result_hash": row["result_hash"],
+            "source_trace_sha256": trace["sha256"], "source_config": source["config"],
+            "observations": observations}
+
+
 def run_manifest(manifest, output, *, backend=None, episode_fn=None, limit=None, shard_index=0, num_shards=1, check_source=True):
     validate_manifest(manifest, check_source=check_source)
     if num_shards < 1 or not 0 <= shard_index < num_shards:
@@ -205,7 +242,9 @@ def run_manifest(manifest, output, *, backend=None, episode_fn=None, limit=None,
                     from wolfbench.llm_runtime.simulation import run_episode
                     episode_fn = run_episode
                 episode_config = dict(job["config"], episode_id=job["job_id"])
-                result = episode_fn(episode_config, backend)
+                replay = clean_replay_packet(job, manifest, run_dir)
+                result = (episode_fn(episode_config, backend, clean_market_replay=replay)
+                          if replay is not None else episode_fn(episode_config, backend))
             traces = {}
             for key in TRACE_KEYS:
                 if key not in result:
