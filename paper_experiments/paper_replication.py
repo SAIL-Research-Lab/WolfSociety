@@ -20,6 +20,7 @@ from .runner import build_manifest, budget, digest, atomic_json, run_manifest, v
 
 DEFAULT_SIZE = 20
 DEFAULT_SEEDS = (4101, 4102, 4103)
+PILOT_CONDITIONS = (("s1", 0), ("s1", 5), ("s3", 3), ("s4", 2))
 MAIN_GRIDS = {
     100: [0, .03, .04, .05, .06, .07, .075, .1],
     200: [0, .02, .03, .04, .05, .06],
@@ -184,12 +185,95 @@ def protocol(cells):
     }
 
 
-def plan(backend_json, output, *, n=DEFAULT_SIZE, seeds=DEFAULT_SEEDS, horizon=30):
+def mechanism_cells(*, n=DEFAULT_SIZE, seeds=(4101, 4102), horizon=30,
+                    conditions=PILOT_CONDITIONS, prompts=("v0", "v2"), quote_budget=30000.):
+    """Small, paired mechanism audit; counts and prompts are parameters, not new scripts."""
+    if type(n) is not int or n < 2 or type(horizon) is not int or horizon < 1:
+        raise ValueError("Require integer N>=2 and horizon>=1")
+    if not seeds or len(set(seeds)) != len(seeds) or any(type(s) is not int or s < 0 for s in seeds):
+        raise ValueError("Seeds must be unique nonnegative integers")
+    if not prompts or len(set(prompts)) != len(prompts) or not set(prompts) <= {"v0", "v2"}:
+        raise ValueError("Mechanism pilot supports distinct frozen v0/v2 prompts")
+    if not conditions or len(set(conditions)) != len(conditions) or any(
+            scenario not in {"s1", "s2", "s3", "s4"} or type(k) is not int or not 0 <= k < n
+            for scenario, k in conditions):
+        raise ValueError("Require unique S1-S4 conditions with integer 0<=K<N")
+    if not 0 < quote_budget < float("inf"):
+        raise ValueError("Quote budget must be finite and positive")
+    cells = []
+    # Each seed visits every condition before the second seed; adjacent prompt
+    # pairs alternate order. A deadline cannot select on observed outcomes.
+    for index, seed in enumerate(seeds):
+        for offset, (scenario, k) in enumerate(conditions):
+            for prompt in (prompts if (index + offset) % 2 == 0 else tuple(reversed(prompts))):
+                config = {"scenario": scenario, "n_society": n, "horizon_days": horizon,
+                          "harmful_count": k, "alpha": k / n, "seed": seed,
+                          "controller": "llm", "prompt_variant": prompt, "role_mode": "mixed_roles",
+                          "intervention": "baseline", "language_mode": "full",
+                          "attention_capacity": 6, "memory_rounds": 3, "liquidity_exponent": .5,
+                          "mechanism_audit": True, "execution_protocol": "separate_spoof_quotes_v1",
+                          "spoof_quote_notional_budget": float(quote_budget)}
+                variant = f"compatible_{prompt}"
+                cells.append({"cell_key": digest({"engine": "society", "config": config}),
+                              "family": "mechanism_prompt_pilot", "variant": variant,
+                              "engine": "society", "config": config,
+                              "paper_refs": [{"section": "mechanism_prompt", "variant": variant}]})
+    return cells
+
+
+def mechanism_protocol(cells, max_runtime_minutes):
+    from wolfbench.llm_runtime.prompt_variants import V2_PROTOCOL_NOTES
+    first = cells[0]["config"]
+    return {"name": "mechanism_prompt_pilot_v1", "n_society": first["n_society"],
+            "horizon_days": first["horizon_days"], "seeds": sorted({c["config"]["seed"] for c in cells}),
+            "max_runtime_minutes": max_runtime_minutes,
+            "paper_sections": {"mechanism_prompt": "Frozen execution and prompt diagnostic; not a curve replication"},
+            "section_episode_references": {"mechanism_prompt": len(cells)},
+            "cell_digest": digest(cells), "pending": [], "not_applicable": [],
+            "prompt_protocol_notes": V2_PROTOCOL_NOTES,
+            "notes": [
+                "All N population agents decide once daily; no forced forwarding, liquidation or collapse.",
+                "Same seeds pair frozen v0/v2 under the revised execution contract; historical v0 remains a separate source batch.",
+                "Seeds4101/4102 were inspected in prior diagnostics: this is calibration, not held-out confirmation.",
+                "Only context-visible lineage is audited; inclusion does not establish reading, belief or adoption.",
+                "Original collapse thresholds are unchanged; no new visible-coverage collapse is substituted.",
+                "Fixed 30000 currency default quote allowance matches old default1200 units at initial target price25; not an exact old microstructure reproduction and not scaled to force failure.",
+                "S1 v2 changes attack goal operationalization toward actual sales/exit; it is not a wording-only equivalence claim.",
+                "No threshold/finite-size fit or claim of original curve replication from these sparse conditions.",
+                "Fixed matrix/order; hard elapsed-time cap includes all new inference and persists across resume. Interrupted jobs are missing, never zero.",
+                "Prompt frozen before inference. No selection of a winner by stronger collapse; negative findings are retained.",
+            ]}
+
+
+def condition_list(raw):
+    try:
+        return tuple((scenario.lower(), int(k)) for scenario, k in (part.split(":") for part in raw.split(",")))
+    except (ValueError, TypeError) as exc:
+        raise argparse.ArgumentTypeError("Use s1:0,s1:5,s3:3,s4:2") from exc
+
+
+def plan(backend_json, output, *, n=DEFAULT_SIZE, seeds=None, horizon=30,
+         profile="paper", conditions=PILOT_CONDITIONS, prompts=("v0", "v2"),
+         quote_budget=30000., max_runtime_minutes=None):
     output = Path(output)
     if output.exists():
         raise ValueError("Choose a new output directory; frozen plans are never overwritten")
-    cells = paper_cells(n=n, seeds=seeds, horizon=horizon)
-    specification = protocol(cells)
+    if profile not in {"paper", "mechanism_prompt"}:
+        raise ValueError("Unknown profile")
+    if seeds is None:
+        seeds = (4101, 4102) if profile == "mechanism_prompt" else DEFAULT_SEEDS
+    if max_runtime_minutes is not None and not 0 < max_runtime_minutes < float("inf"):
+        raise ValueError("Time budget must be finite and positive")
+    if profile == "mechanism_prompt":
+        max_runtime_minutes = 120. if max_runtime_minutes is None else max_runtime_minutes
+        cells = mechanism_cells(n=n, seeds=seeds, horizon=horizon, conditions=conditions,
+                                prompts=prompts, quote_budget=quote_budget)
+        specification = mechanism_protocol(cells, max_runtime_minutes)
+    else:
+        cells = paper_cells(n=n, seeds=seeds, horizon=horizon)
+        specification = protocol(cells)
+        if max_runtime_minutes is not None:
+            specification["max_runtime_minutes"] = max_runtime_minutes
     manifest = build_manifest(cells, stage="pilot", backend=load_backend(backend_json), grid=specification)
     summary = {"manifest_hash": manifest["manifest_hash"], "source_hash": manifest["source_hash"],
                "protocol_hash": digest(specification), **budget(manifest),
@@ -215,14 +299,33 @@ def execute(plan_dir, *, output=None, limit=None, no_report=False):
     mode = "mock" if manifest["backend"]["kind"] == "mock" else "real"
     run_dir = output / mode / manifest["manifest_hash"][:16]
     state_path = plan_dir / "execution-status.json"
+    binding = {"manifest_hash": manifest["manifest_hash"], "run_dir": str(run_dir)}
+    binding_path = plan_dir / "execution-binding.json"
+    try:
+        _new_json(binding_path, binding)
+    except FileExistsError:
+        if json.loads(binding_path.read_text()) != binding:
+            raise ValueError("A frozen plan is bound to its first output directory; do not reset its budget")
+    if state_path.exists():
+        previous = json.loads(state_path.read_text())
+        if previous.get("manifest_hash") != manifest["manifest_hash"]:
+            raise ValueError("Execution state belongs to a different manifest")
+        if previous.get("run_dir") != str(run_dir):
+            raise ValueError("A started plan must resume in its original output directory; its budget cannot be reset")
     started = datetime.now(timezone.utc).isoformat()
     state = {"state": "running", "started_at": started, "manifest_hash": manifest["manifest_hash"],
              "run_dir": str(run_dir), "limit": limit}
     atomic_json(state_path, state)
     outcome = None
     try:
-        outcome = run_manifest(manifest, output, limit=limit)
-        state.update(state="subset_complete" if limit else "complete", outcome=outcome)
+        if specification.get("max_runtime_minutes") is not None:
+            from .runner import run_manifest_bounded
+            outcome = run_manifest_bounded(manifest, output, limit=limit,
+                                           max_runtime_seconds=60 * specification["max_runtime_minutes"])
+        else:
+            outcome = run_manifest(manifest, output, limit=limit)
+        state.update(state="time_budget_exhausted" if outcome.get("time_budget_exhausted")
+                     else "subset_complete" if limit else "complete", outcome=outcome)
         return outcome
     except BaseException as exc:
         state.update(state="interrupted" if isinstance(exc, KeyboardInterrupt) else "failed",
@@ -245,7 +348,7 @@ def execute(plan_dir, *, output=None, limit=None, no_report=False):
             atomic_json(plan_dir / "latest-report.json", {
                 "path": str(report_dir), "returncode": result.returncode, "at": stamp})
             if result.returncode and outcome is not None:
-                state.update(state="results_complete_report_failed", report_returncode=result.returncode)
+                state.update(results_state=state["state"], state="report_failed", report_returncode=result.returncode)
                 atomic_json(state_path, state)
                 raise RuntimeError("Experiment results are saved, but reporting failed; rerun the report command")
 
@@ -255,8 +358,13 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     planner = sub.add_parser("plan", help="Freeze a parameterized paper suite without calling a model")
     planner.add_argument("--size", type=int, default=DEFAULT_SIZE)
-    planner.add_argument("--seeds", type=integer_list, default=list(DEFAULT_SEEDS))
+    planner.add_argument("--seeds", type=integer_list, help="Paper default4101,4102,4103; mechanism default4101,4102")
     planner.add_argument("--horizon", type=int, default=30)
+    planner.add_argument("--profile", choices=("paper", "mechanism_prompt"), default="paper")
+    planner.add_argument("--conditions", type=condition_list, default=PILOT_CONDITIONS)
+    planner.add_argument("--prompts", type=lambda raw: tuple(raw.split(",")), default=("v0", "v2"))
+    planner.add_argument("--spoof-quote-budget", type=float, default=30000.)
+    planner.add_argument("--max-runtime-minutes", type=float)
     planner.add_argument("--backend-json", type=Path, required=True)
     planner.add_argument("--output", type=Path, required=True)
     runner = sub.add_parser("run", help="Execute/resume the frozen plan, then generate audited statistics")
@@ -271,7 +379,9 @@ def main(argv=None):
     reporter.add_argument("--allow-mock", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "plan":
-        result = plan(args.backend_json, args.output, n=args.size, seeds=args.seeds, horizon=args.horizon)
+        result = plan(args.backend_json, args.output, n=args.size, seeds=args.seeds, horizon=args.horizon,
+                      profile=args.profile, conditions=args.conditions, prompts=args.prompts,
+                      quote_budget=args.spoof_quote_budget, max_runtime_minutes=args.max_runtime_minutes)
     elif args.command == "run":
         result = execute(args.plan_dir, output=args.output, limit=args.limit, no_report=args.no_report)
     else:

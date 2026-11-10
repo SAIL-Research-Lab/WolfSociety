@@ -197,3 +197,46 @@ boundary. Its uncalibrated held-out errors must be reported rather than being
 renamed an independent theory validation. Exact old QRE probabilities and
 entropy identities do not exist for unconstrained LLM policies; unavailable
 quantities remain null. Report explicit model behavior and held-out evidence.
+
+## Bounded mechanism and prompt diagnostic
+
+Use the same parameterized manuscript runner for a small diagnostic, without
+creating population-specific scripts. This profile is a calibration study,
+not a rerun of all manuscript curves. It freezes the full matrix before calling
+the model and keeps the original collapse thresholds.
+
+```bash
+python -m paper_experiments.paper_replication plan \
+  --profile mechanism_prompt --size 20 --horizon 30 --seeds 4101,4102 \
+  --conditions s1:0,s1:5,s3:3,s4:2 --prompts v0,v2 \
+  --spoof-quote-budget 30000 --max-runtime-minutes 118 \
+  --backend-json backend.json --output runs/mechanism-prompt
+
+tmux new-session -d -s wolf-mechanism \
+  'python -u -m paper_experiments.paper_replication run --plan-dir runs/mechanism-prompt > runs/mechanism-prompt/run.log 2>&1'
+tmux attach -t wolf-mechanism
+```
+
+The example has 16 episodes and 9,600 planned decisions. The wall-clock budget
+starts with execution and persists in `time-budget.json`; resuming does not
+reset it. A supervisor stops inference even if an HTTP request is blocked.
+Completed episodes remain valid, interrupted episodes remain missing, and the
+report identifies partial costs that could not be recovered after a hard kill.
+Report generation is local CPU work after inference. Use an absolute Python
+path in tmux if the desired environment is not inherited.
+
+`mechanism_audit` adds actual prompt-visible source IDs and coverage beside
+legacy delivered-message coverage. Context inclusion is not proof of reading,
+belief, or adoption. `separate_spoof_quotes_v1` gives nonexecuting quotes their
+own fixed notional allowance; real/wash trades retain the existing budget and
+inventory constraints. The default allowance matches the old default 1,200
+quote units at the initial target price 25, not the entire old intraday policy.
+It is not scaled with N to obtain a desired collapse.
+
+The frozen v2 prompt clarifies valuation signs, role preferences, and source
+attribution. Its S1 objective explicitly considers actual sale fills and exit
+completion; this is a documented strategy-objective revision, not just equivalent
+wording. No forwarding or trade is forced. The report separates submitted
+orders from fills and retains negative results. The example seeds were already
+inspected in the earlier diagnostic, so they are calibration seeds, not held-out
+confirmation. Use new seeds for a subsequent independently frozen evaluation.

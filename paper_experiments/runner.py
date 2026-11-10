@@ -11,6 +11,9 @@ import gzip
 import hashlib
 import json
 import os
+import multiprocessing
+import signal
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -269,7 +272,7 @@ def run_manifest(manifest, output, *, backend=None, episode_fn=None, limit=None,
             if backend is not None and hasattr(backend, "audit_rows"):
                 backend.audit_rows.clear()
             completed += 1
-        except Exception as exc:
+        except BaseException as exc:
             # Failed generations also belong in the audit. Preserve every
             # attempt across explicit episode restarts rather than silently
             # dropping invalid/refused outputs and their token expenditure.
@@ -286,7 +289,7 @@ def run_manifest(manifest, output, *, backend=None, episode_fn=None, limit=None,
                 failed_audit = {"path": str(audit_path.relative_to(run_dir)),
                                 "sha256": hashlib.sha256(audit_path.read_bytes()).hexdigest(), "rows": len(audit_rows)}
             error = {"job_id": job["job_id"], "error_type": type(exc).__name__, "message": str(exc),
-                     "status": "failed", "backend_audit": failed_audit,
+                     "status": "interrupted" if isinstance(exc, (KeyboardInterrupt, RunInterrupted)) else "failed", "backend_audit": failed_audit,
                      "backend_cumulative_stats": getattr(backend, "stats", {}) if backend is not None else {}}
             atomic_json(errors_dir / f"{job['job_id']}.{stamp}.json", error)
             atomic_json(errors_dir / f"{job['job_id']}.json", error)
@@ -299,6 +302,126 @@ def run_manifest(manifest, output, *, backend=None, episode_fn=None, limit=None,
               "selected_episodes": len(selected), "total_manifest_episodes": len(manifest["jobs"]), "simulated": mode == "mock"}
     atomic_json(run_dir / f"status.shard-{shard_index}-of-{num_shards}.json", status)
     return status
+
+
+class RunInterrupted(BaseException):
+    """A supervisor stopped inference; this must not become a zero outcome."""
+
+
+def _bounded_worker(manifest, output, limit, status_path, deadline_epoch):
+    # Independent kill switch survives supervisor death. os._exit terminates
+    # HTTP pool threads too; lost partial audit cost remains explicitly unknown.
+    timer = threading.Timer(max(0., deadline_epoch - time.time()), os._exit, args=(124,))
+    timer.daemon = True
+    timer.start()
+    def stop(signum, frame):
+        raise RunInterrupted("Frozen elapsed-time budget reached")
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        result = run_manifest(manifest, output, limit=limit)
+        atomic_json(status_path, {"state": "complete", "result": result})
+    except BaseException as exc:
+        atomic_json(status_path, {"state": "interrupted" if isinstance(exc, (RunInterrupted, KeyboardInterrupt)) else "failed",
+                                  "error_type": type(exc).__name__, "error": str(exc)})
+    finally:
+        timer.cancel()
+
+
+def _supervise(process, remaining_seconds, *, grace_seconds=30.):
+    """Stop the child by the hard deadline, including blocked HTTP threads."""
+    deadline = time.monotonic() + max(0., remaining_seconds)
+    process.join(timeout=max(0., remaining_seconds - min(grace_seconds, remaining_seconds / 2)))
+    exhausted = process.is_alive()
+    if exhausted:
+        process.terminate()
+        process.join(timeout=max(0., deadline - time.monotonic()))
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=2.)
+    return exhausted
+
+
+def run_manifest_bounded(manifest, output, *, max_runtime_seconds, limit=None):
+    """Persist one wall-clock budget across resumes; isolate inference from its supervisor.
+
+    Completion remains per-episode atomic. A graceful interrupt archives received
+    backend responses; a hard kill explicitly records unknown partial-call cost.
+    No admission or stopping rule depends on observed scientific outcomes.
+    """
+    if not 0 < max_runtime_seconds < float("inf"):
+        raise ValueError("Time budget must be finite and positive")
+    validate_manifest(manifest)
+    mode = "mock" if manifest["backend"]["kind"] == "mock" else "real"
+    run_dir = Path(output).resolve() / mode / manifest["manifest_hash"][:16]
+    run_dir.mkdir(parents=True, exist_ok=True)
+    lock = run_dir / "budget-supervisor.lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise RuntimeError("Budget supervisor is already active; do not start a second worker")
+    os.write(fd, f"pid={os.getpid()}\n".encode())
+    os.close(fd)
+    process = None
+    try:
+        budget_path = run_dir / "time-budget.json"
+        if budget_path.exists():
+            record = json.loads(budget_path.read_text())
+            if record["manifest_hash"] != manifest["manifest_hash"] or record["max_runtime_seconds"] != max_runtime_seconds:
+                raise ValueError("Cannot change or extend a frozen execution budget")
+        else:
+            now = time.time()
+            record = {"manifest_hash": manifest["manifest_hash"], "max_runtime_seconds": max_runtime_seconds,
+                      "started_epoch": now, "deadline_epoch": now + max_runtime_seconds,
+                      "started_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+                      "deadline_at": datetime.fromtimestamp(now + max_runtime_seconds, timezone.utc).isoformat()}
+            atomic_json(budget_path, record)
+        atomic_json(run_dir / "manifest.json", manifest)
+        remaining = record["deadline_epoch"] - time.time()
+        outcome = {"run_dir": str(run_dir), "time_budget_exhausted": remaining <= 0,
+                   "budget": record, "total_manifest_episodes": len(manifest["jobs"]), "simulated": mode == "mock"}
+        status_path = run_dir / "budget-worker-status.json"
+        if remaining > 0:
+            atomic_json(status_path, {"state": "starting"})
+            process = multiprocessing.get_context("spawn").Process(
+                target=_bounded_worker, args=(manifest, str(Path(output).resolve()), limit, str(status_path), record["deadline_epoch"]))
+            process.start()
+            outcome["time_budget_exhausted"] = _supervise(process, max(0., record["deadline_epoch"] - time.time()))
+            worker = json.loads(status_path.read_text())
+            outcome["worker"] = worker
+            # SIGKILL can prevent finally/audit flushing. Only clean locks of our
+            # confirmed-dead child, and never invent a completed outcome or cost.
+            if not process.is_alive():
+                for episode_lock in (run_dir / "episodes").glob("*.lock"):
+                    if episode_lock.read_text().strip() != f"pid={process.pid}":
+                        continue
+                    job_id = episode_lock.stem
+                    at_deadline = outcome["time_budget_exhausted"] or time.time() >= record["deadline_epoch"]
+                    error = {"job_id": job_id, "status": "interrupted",
+                             "error_type": "HardDeadlineStop" if at_deadline else "WorkerExitedBeforeCompletion",
+                             "message": "Inference process exited without completing the episode; partial call cost unknown",
+                             "worker_exitcode": process.exitcode,
+                             "backend_audit": None, "partial_cost_unknown": True}
+                    stamp = time.time_ns()
+                    atomic_json(run_dir / "errors" / f"{job_id}.{stamp}.json", error)
+                    atomic_json(run_dir / "errors" / f"{job_id}.json", error)
+                    episode_lock.unlink()
+            if worker.get("state") == "complete":
+                outcome.update(worker["result"])
+                outcome["time_budget_exhausted"] = False
+            elif not outcome["time_budget_exhausted"]:
+                raise RuntimeError(f"Inference worker failed: {worker}")
+        outcome["complete_episodes"] = sum(load_complete(run_dir / "episodes" / f"{j['job_id']}.json", j, manifest) is not None
+                                           for j in manifest["jobs"])
+        atomic_json(run_dir / "bounded-status.json", outcome)
+        return outcome
+    finally:
+        if process is not None and process.is_alive():
+            process.terminate()
+            process.join(timeout=1.)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=2.)
+        lock.unlink(missing_ok=True)
 
 
 def int_list(raw):

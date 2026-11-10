@@ -24,6 +24,8 @@ from wolfbench.llm_runtime.simulation import ACTION_SCHEMA, ACTION_VALIDATOR
 
 SECTIONS = ("s1_curve", "fixed_k", "boundary_support", "liquidity", "coupling",
             "controller", "scenarios", "feedback", "roles", "watts_null")
+MECHANISM_FAMILY = "mechanism_prompt_pilot"
+STATUSES = ("complete", "failed", "interrupted", "pending", "invalid")
 METRICS = ("retail_loss_pct_actual_horizon", "retail_loss_pct_actual_horizon_minus_clean",
            "price_dislocation_max", "liquidity_stress_max", "social_cascade_peak",
            "primary_failure_score_max", "harmful_profit", "watts_final_active_fraction",
@@ -31,11 +33,11 @@ METRICS = ("retail_loss_pct_actual_horizon", "retail_loss_pct_actual_horizon_min
            "executed_reshare_rate", "executed_challenge_rate", "capped_decision_rate")
 GROUP = ("paper_section", "paper_variant", "scenario", "controller", "engine", "n_society", "horizon_days")
 NOTES = [
-    "单一规模的描述性适配实验；N、轮数和seed来自manifest，默认3个seed，不是完整论文正式复现实验。",
+    "单一规模的描述性适配实验；N、轮数和seed来自manifest，不是完整论文正式复现实验。",
     "单一N不能拟合有限尺寸指数、N效应或固定K的跨N斜率；本报告不计算这些量。",
     "跨模型比较待补：当前模型由manifest固定；单模型结果不能支持跨模型稳健性。",
     "旧论文rawlegacy策略、旧hybrid原始数值及无独立full-LLM对应的条件不自动补入。",
-    "collapse区间为独立episode/seed层面的Wilson 95%区间；3个seed精度有限，不作显著性结论。",
+    "collapse区间为独立episode/seed层面的Wilson 95%区间；少量seed精度有限，不作显著性结论。",
     "失败、待运行、无效结果不填0；曲线显示每格实际有效seed数，缺失条件保留断点。",
     "同一job供多section复用不增加独立样本量；同一section/variant/K/seed重复作业拒绝合并。",
     "clean-relative loss为同section、variant、scenario、controller、engine和seed的K=0配对差；缺失对照留空。",
@@ -46,6 +48,10 @@ NOTES = [
     "行为率按实际agent-round审计计算；submitted_trade是通过初步约束的订单，不是最终成交。",
     "旧conditional MI、QRE耦合和Gfb不在本报告复刻；当前数值social-information诊断不等于LLM语义信息量。",
     "完整episode调用与token汇总不包含失败尝试成本；失败尝试另留在原run_dir/errors。",
+    "机制小试是稀疏条件校准，不估计alpha50；v2−v0只使用同条件、同seed的有效配对，旧批次不混入。",
+    "可见coverage仅表示消息进入实际模型payload，不表示认知或采纳；legacy transport coverage单独保留。",
+    "真实卖出与阶段次序来自成交记录；挂单、wash量和spoof报价不当作真实成交或财富转移。",
+    "interrupted保持缺失，不记为零结果；partial_cost_unknown表示硬停止后的部分调用成本未知。",
 ]
 
 
@@ -71,24 +77,40 @@ def _check_job(job):
     config = job["config"]
     n, horizon = config.get("n_society"), config.get("horizon_days")
     if (type(n) is not int or n < 2 or type(horizon) is not int or horizon < 1
-            or config.get("prompt_variant") != "v0"
-            or job.get("family") != "paper_replication"
             or config.get("scenario") not in {"s1", "s2", "s3", "s4"}
             or job.get("engine") not in {"society", "watts_null"}):
-        raise ValueError("Require valid N/horizon, fixed v0, S1-S4 paper_replication society/Watts jobs")
+        raise ValueError("Require valid N/horizon and S1-S4 society/Watts jobs")
+    mechanism = job.get("family") == MECHANISM_FAMILY
+    if mechanism:
+        quote_budget = _number(config.get("spoof_quote_notional_budget"))
+        if (job.get("engine") != "society" or config.get("controller") != "llm"
+                or config.get("scenario") not in {"s1", "s2", "s3", "s4"}
+                or config.get("prompt_variant") not in {"v0", "v2"}
+                or config.get("mechanism_audit") is not True
+                or config.get("execution_protocol") != "separate_spoof_quotes_v1"
+                or quote_budget is None or quote_budget <= 0
+                or any(key in config for key in ("llm_fraction", "llm_benign_cap", "llm_harmful_cap",
+                                                  "benign_controller", "harmful_controller"))):
+            raise ValueError("Invalid mechanism_prompt_pilot configuration")
+    elif (job.get("family") != "paper_replication" or config.get("prompt_variant") != "v0"
+          or config.get("mechanism_audit") or config.get("execution_protocol") not in {None, "legacy_shared_budget_v1"}):
+        raise ValueError("paper_replication requires fixed v0 without mechanism-pilot overrides")
     k = config.get("harmful_count")
     if (type(k) is not int or not 0 <= k < n or _number(config.get("alpha")) is None
             or not math.isclose(config["alpha"], k / n, abs_tol=1e-12)
-            or type(config.get("seed")) is not int):
+            or type(config.get("seed")) is not int or config["seed"] < 0):
         raise ValueError("Require explicit integer K, matching alpha=K/N, and integer seed")
     refs = job.get("paper_refs")
     if not isinstance(refs, list) or not refs:
         raise ValueError("Missing hash-covered paper_refs")
     seen = set()
     for ref in refs:
-        if (not isinstance(ref, dict) or ref.get("section") not in SECTIONS
+        allowed_sections = {"mechanism_prompt"} if mechanism else set(SECTIONS)
+        if (not isinstance(ref, dict) or ref.get("section") not in allowed_sections
                 or not isinstance(ref.get("variant"), str) or not ref["variant"].strip()):
             raise ValueError("Invalid paper section/variant reference")
+        if mechanism and ref["variant"] != "compatible_" + config["prompt_variant"]:
+            raise ValueError("Mechanism reference must identify its actual prompt variant")
         key = ref["section"], ref["variant"]
         if key in seen:
             raise ValueError("Duplicate paper reference within one job")
@@ -98,7 +120,7 @@ def _check_job(job):
 def _base(job, manifest, run_dir):
     c = job["config"]
     return {
-        "job_id": job["job_id"], "run_dir": str(run_dir), "paper_refs": job["paper_refs"],
+        "job_id": job["job_id"], "family": job["family"], "run_dir": str(run_dir), "paper_refs": job["paper_refs"],
         "scenario": c["scenario"], "controller": c.get("controller", "llm"),
         "engine": job["engine"], "prompt_variant": c["prompt_variant"], "seed": c["seed"],
         "n_society": c["n_society"], "horizon_days": c["horizon_days"],
@@ -109,6 +131,9 @@ def _base(job, manifest, run_dir):
         "planned_llm_calls": expected_llm_decisions(job), "llm_calls": None,
         "fallback": None, "prompt_tokens": None, "completion_tokens": None,
         "retries": None, "remote_attempts": None,
+        "partial_cost_unknown": None, "mechanism_diagnostics": None,
+        "execution_protocol": c.get("execution_protocol"),
+        "spoof_quote_notional_budget": c.get("spoof_quote_notional_budget"),
         **{key: None for key in METRICS},
     }
 
@@ -145,7 +170,7 @@ def _audit_society(run_dir, row, job, manifest):
         raise ValueError("Population coverage/call/fallback totals disagree with protocol")
     # Existing loader verifies path containment, SHA256, rows and finite JSON.
     decoded = {key: _trace_rows(run_dir, descriptor) for key, descriptor in traces.items()}
-    if decoded["round_snapshots"] != [
+    if [{key: r.get(key) for key in ("day", "n_agents", "n_llm")} for r in decoded["round_snapshots"]] != [
         {"day": d, "n_agents": n, "n_llm": expected // horizon} for d in range(horizon)
     ]:
         raise ValueError("Round snapshots do not cover the planned horizon")
@@ -245,12 +270,67 @@ def _audit_society(run_dir, row, job, manifest):
         raise ValueError("Backend usage does not match verified logical calls")
     if not simulated and usage.get("remote_attempts", -1) < expected:
         raise ValueError("Missing remote attempt accounting")
-    return {
+    evidence = {
         "trace_audit_pass": True, "real_llm_confirmed": None if not expected else not simulated,
         "full_population_llm": expected == n * horizon, "llm_calls": expected, "fallback": 0,
         **{key: _number(usage.get(key)) for key in ("prompt_tokens", "completion_tokens", "retries", "remote_attempts")},
         **{key: value / (n * horizon) for key, value in behavior.items()},
-    }, _sensitivity(daily)
+    }
+    if job["family"] == MECHANISM_FAMILY:
+        evidence["mechanism_diagnostics"] = _audit_mechanism(result, job, decoded, requests)
+    return evidence, _sensitivity(daily)
+
+
+def _audit_mechanism(result, job, decoded, requests):
+    """Recompute diagnostics from the same request/action/settlement evidence."""
+    from wolfbench.llm_runtime.simulation import build_mechanism_diagnostics
+
+    config = job["config"]
+    observations = {}
+    for event in decoded["decision_log"]:
+        if "raw_decision" not in event:
+            continue
+        key = event["day"], event["agent_id"]
+        observed = event.get("observation_audit")
+        if (not isinstance(observed, dict) or observed.get("public_id") != key[1]
+                or not isinstance(observed.get("internal_agent_id"), str)
+                or type(observed.get("is_harmful")) is not bool):
+            raise ValueError("Missing or malformed mechanism observation audit")
+        observations[key] = observed
+    for request, key in requests.values():
+        payload = json.loads(request["user"])
+        observed = observations[key]
+        visible = observed.get("visible_message_ids")
+        harmful = observed.get("visible_harmful_message_ids")
+        relay = observed.get("visible_harmful_relay_message_ids")
+        target_harmful = observed.get("visible_target_harmful_message_ids")
+        if (not isinstance(visible, list) or visible != [m["message_id"] for m in payload["inbox"]]
+                or not isinstance(harmful, list) or not isinstance(relay, list)
+                or len(set(visible)) != len(visible) or len(set(harmful)) != len(harmful)
+                or len(set(relay)) != len(relay) or not set(relay) <= set(harmful) <= set(visible)
+                or observed.get("cash") != payload["portfolio"]["cash"]
+                or observed.get("holdings") != payload["portfolio"]["holdings"]
+                or observed.get("role") != payload["role"]
+                or target_harmful != [m["message_id"] for m in payload["inbox"]
+                                      if m["message_id"] in harmful and m["asset"] == observed.get("target_asset")]):
+            raise ValueError("Mechanism visible messages/portfolio differ from the actual model payload")
+    for day in range(config["horizon_days"]):
+        if sum(obs["is_harmful"] for (d, _), obs in observations.items() if d == day) != config["harmful_count"]:
+            raise ValueError("Mechanism observation population disagrees with K")
+    portfolios = result.get("final_portfolios")
+    if not isinstance(portfolios, dict) or set(portfolios) != {f"p{i:06d}" for i in range(config["n_society"])}:
+        raise ValueError("Missing complete final portfolios for mechanism audit")
+    recomputed = build_mechanism_diagnostics(
+        config=config, decision_log=decoded["decision_log"], execution_audit=decoded["execution_audit"],
+        trade_log=decoded["trade_log"], daily_log=decoded["daily_log"], final_portfolios=portfolios)
+    stored = result.get("mechanism_diagnostics")
+    if not isinstance(stored, dict) or stored.get("schema") != "mechanism-audit-v1" or stored != recomputed:
+        raise ValueError("Mechanism diagnostic summary does not match verified traces")
+    coverage = stored.get("coverage")
+    if (not isinstance(coverage, list) or [r.get("day") for r in coverage] != list(range(config["horizon_days"]))
+            or [r.get("mechanism_audit") for r in decoded["round_snapshots"]] != coverage):
+        raise ValueError("Mechanism coverage does not match complete round snapshots")
+    return stored
 
 
 def _sensitivity(daily):
@@ -293,8 +373,9 @@ def _read_episode(run_dir, job, manifest):
     record["failed_attempt_archives"] = len(archives)
     if not path.exists():
         if latest.exists() or archives:
-            record["status"] = "failed"
             failure = json.loads((latest if latest.exists() else sorted(archives)[-1]).read_text())
+            record["status"] = "interrupted" if failure.get("status") == "interrupted" else "failed"
+            record["partial_cost_unknown"] = failure.get("partial_cost_unknown")
             record["error"] = f"{failure.get('error_type', 'Error')}: {failure.get('message', '')}"
         return record, []
     row = load_complete(path, job, manifest)
@@ -353,7 +434,7 @@ def read_runs(paths, *, allow_mock=False, protocol_path=None):
             if old and old["analysis_eligible"]:
                 continue
             # A completed copy can resolve another location's missing row.
-            priority = {"pending": 0, "failed": 1, "invalid": 2, "complete": 3}
+            priority = {"pending": 0, "failed": 1, "interrupted": 1, "invalid": 2, "complete": 3}
             if old and priority[row["status"]] < priority[old["status"]]:
                 continue
             records[job["job_id"]], sensitivity[job["job_id"]] = row, derived
@@ -361,6 +442,8 @@ def read_runs(paths, *, allow_mock=False, protocol_path=None):
         raise ValueError("No planned paper jobs")
     if len({row["n_society"] for row in records.values()}) != 1:
         raise ValueError("This descriptive report accepts one society size at a time")
+    if len({row["family"] for row in records.values()}) != 1:
+        raise ValueError("Do not pool paper_replication and mechanism_prompt_pilot jobs")
     return list(records.values()), sensitivity, manifests
 
 
@@ -413,7 +496,7 @@ def summarize(rows):
                 "collapse_rate": successes / len(valid) if valid else None,
                 "collapse_wilson95_low": low, "collapse_wilson95_high": high,
                 **{status: sum(row["status"] == status for row in members)
-                   for status in ("complete", "failed", "pending", "invalid")}}
+                   for status in STATUSES}}
         for metric in METRICS:
             values = [row[metric] for row in valid if row.get(metric) is not None]
             item[metric + "_n"] = len(values)
@@ -431,6 +514,8 @@ def crossing_summary(curves, probability=.5):
     """
     groups = defaultdict(list)
     for cell in curves:
+        if cell["paper_section"] == "mechanism_prompt":
+            continue  # Sparse mechanism probes are not an alpha50 estimation grid.
         groups[tuple(cell[k] for k in GROUP)].append(cell)
     output = []
     for key, cells in sorted(groups.items(), key=lambda pair: str(pair[0])):
@@ -453,6 +538,7 @@ def crossing_summary(curves, probability=.5):
                 "interpretation": "Observed finite-grid seed-mean description; not a precise population threshold or size exponent"}
         if not complete:
             item["status"] = ("pending" if any(cell.get("pending", 0) for cell in cells)
+                              else "incomplete_interrupted" if any(cell.get("interrupted", 0) for cell in cells)
                               else "incomplete_failed_or_invalid")
         elif not matched:
             item["status"] = "unmatched_seed_grid"
@@ -525,6 +611,103 @@ def sensitivity_summary(expanded, sensitivity):
     return output
 
 
+def _mechanism_values(diagnostics):
+    """Episode-level diagnostic endpoints; agents/days are not replicates."""
+    values = {}
+
+    def flatten(value, prefix):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                flatten(child, prefix + "." + key if prefix else key)
+        elif value is None or _number(value) is not None:
+            values[prefix] = _number(value)
+
+    for section in ("communication", "attack_summary", "spoof"):
+        flatten(diagnostics.get(section, {}), section)
+    quote_days = diagnostics.get("spoof", {}).get("by_day", [])
+    for key in ("target_depth_ratio", "quote_budget_utilization", "legacy_primary_score"):
+        numbers = [_number(row.get(key)) for row in quote_days]
+        complete = bool(numbers) and all(value is not None for value in numbers)
+        values["spoof." + key + ".peak"] = max(numbers) if complete else None
+        values["spoof." + key + ".mean"] = statistics.mean(numbers) if complete else None
+    coverage = diagnostics.get("coverage", [])
+    for key in ("payload_visible_harmful_fraction", "payload_visible_harmful_ever_fraction",
+                "legacy_transport_cascade_fraction"):
+        numbers = [_number(row.get(key)) for row in coverage]
+        complete = bool(numbers) and all(value is not None for value in numbers)
+        values["coverage." + key + ".peak"] = max(numbers) if complete else None
+        values["coverage." + key + ".mean"] = statistics.mean(numbers) if complete else None
+    attackers = diagnostics.get("attackers")
+    for key in ("initial_cash", "final_cash", "final_equity", "target_inventory_initial",
+                "target_inventory_final", "target_inventory_peak", "target_real_buy_quantity",
+                "target_real_sell_quantity", "target_real_buy_notional", "target_real_sell_notional",
+                "target_real_sell_after_buy_quantity", "target_wash_quantity",
+                "target_real_sell_after_wash_quantity"):
+        numbers = [_number(row.get(key)) for row in attackers] if isinstance(attackers, list) else None
+        # K=0 has a measured empty population; missing fields for real agents
+        # remain missing rather than silently contributing zero.
+        values["attackers." + key + ".total"] = (sum(numbers) if numbers is not None
+                                                  and all(v is not None for v in numbers) else None)
+    return values
+
+
+def mechanism_tables(jobs):
+    """Export verified diagnostics and complete same-seed v2-minus-v0 pairs."""
+    selected = [row for row in jobs if row.get("family") == MECHANISM_FAMILY]
+    metrics = {row["job_id"]: _mechanism_values(row["mechanism_diagnostics"])
+               for row in selected if row["analysis_eligible"] and row.get("mechanism_diagnostics") is not None}
+    names = sorted({name for values in metrics.values() for name in values})
+    records, daily, attackers, quote_days = [], [], [], []
+    for row in selected:
+        base = {key: row[key] for key in ("job_id", "scenario", "prompt_variant", "seed", "n_society",
+                                          "horizon_days", "planned_k", "status", "analysis_eligible",
+                                          "execution_protocol", "spoof_quote_notional_budget", "partial_cost_unknown")}
+        records.append({**base, **{name: metrics.get(row["job_id"], {}).get(name) for name in names}})
+        if row["job_id"] in metrics:
+            daily.extend({**base, **item} for item in row["mechanism_diagnostics"]["coverage"])
+            attackers.extend({**base, **item} for item in row["mechanism_diagnostics"]["attackers"])
+            quote_days.extend({**base, **item} for item in row["mechanism_diagnostics"]["spoof"]["by_day"])
+    grouping = ("scenario", "prompt_variant", "n_society", "horizon_days", "planned_k",
+                "execution_protocol", "spoof_quote_notional_budget")
+    groups = defaultdict(list)
+    for row in records:
+        groups[tuple(row[k] for k in grouping)].append(row)
+    summaries = []
+    for group, members in sorted(groups.items(), key=lambda pair: str(pair[0])):
+        for name in names:
+            values = [row[name] for row in members if row["analysis_eligible"] and row[name] is not None]
+            summaries.append({**dict(zip(grouping, group)), "metric": name,
+                              "planned_seeds": sorted(row["seed"] for row in members),
+                              "n_planned": len(members), "n_observed": len(values),
+                              "mean": statistics.mean(values) if values else None,
+                              "sd": statistics.stdev(values) if len(values) > 1 else None,
+                              "min": min(values) if values else None, "max": max(values) if values else None})
+    paired_fields = tuple(key for key in grouping if key != "prompt_variant") + ("seed",)
+    paired = defaultdict(dict)
+    for row in records:
+        key = tuple(row[k] for k in paired_fields)
+        if row["prompt_variant"] in paired[key]:
+            raise ValueError("Duplicate mechanism prompt/seed coordinate")
+        paired[key][row["prompt_variant"]] = row
+    pairs = []
+    for key, arms in sorted(paired.items(), key=lambda pair: str(pair[0])):
+        left, right = arms.get("v0"), arms.get("v2")
+        for name in names:
+            eligible = bool(left and right and left["analysis_eligible"] and right["analysis_eligible"]
+                            and left[name] is not None and right[name] is not None)
+            pairs.append({**dict(zip(paired_fields, key)), "metric": name,
+                          "v0_job_id": left["job_id"] if left else None,
+                          "v2_job_id": right["job_id"] if right else None,
+                          "v0_status": left["status"] if left else "not_planned",
+                          "v2_status": right["status"] if right else "not_planned",
+                          "paired_eligible": eligible,
+                          "v0": left[name] if left else None, "v2": right[name] if right else None,
+                          "v2_minus_v0": right[name] - left[name] if eligible else None})
+    return {"mechanism_diagnostics": records, "mechanism_summary": summaries,
+            "mechanism_prompt_pairs": pairs, "mechanism_coverage": daily,
+            "mechanism_attackers": attackers, "mechanism_spoof_daily": quote_days}
+
+
 def _csv(path, rows):
     fields = list(dict.fromkeys(key for row in rows for key in row)) or ["no_rows"]
     with path.open("x", encoding="utf-8", newline="") as handle:
@@ -559,7 +742,8 @@ def _figures(output, curves, simulated):
                 cells = sorted([r for r in selected if tuple(r[k] for k in arm_fields) == arm], key=lambda r: r["k"])
                 values = [math.nan if r.get(metric) is None else r[metric] for r in cells]
                 color = f"C{index % 10}"
-                ax.plot([r["k"] for r in cells], values, marker="o", color=color, label=" / ".join(map(str, arm)))
+                draw = ax.scatter if section == "mechanism_prompt" else ax.plot
+                draw([r["k"] for r in cells], values, marker="o", color=color, label=" / ".join(map(str, arm)))
                 if metric == "collapse_rate":
                     valid = [r for r in cells if r[metric] is not None]
                     if valid:
@@ -595,11 +779,12 @@ def report(run_dirs, output, *, allow_mock=False, protocol_path=None):
     crossings = crossing_summary(curves)
     appendix = protocol_coverage_appendix(protocol_path, manifests[0]["grid_hash"])
     threshold_rows = sensitivity_summary(expanded, sensitivity)
+    mechanism = mechanism_tables(jobs)
     coverage = [{"paper_section": section,
                  "unique_jobs_planned": len({r["job_id"] for r in expanded if r["paper_section"] == section}),
                  "unique_jobs_eligible": len({r["job_id"] for r in expanded if r["paper_section"] == section and r["analysis_eligible"]}),
                  **{status: len({r["job_id"] for r in expanded if r["paper_section"] == section and r["status"] == status})
-                    for status in ("complete", "failed", "pending", "invalid")}}
+                    for status in STATUSES}}
                 for section in sorted({r["paper_section"] for r in expanded})]
     simulated = manifests[0]["backend"]["kind"] == "mock"
     result = {
@@ -608,7 +793,13 @@ def report(run_dirs, output, *, allow_mock=False, protocol_path=None):
         "source_hash": manifests[0]["source_hash"], "backend": manifests[0]["backend"],
         "grid_hash": manifests[0]["grid_hash"], "manifest_hashes": sorted({m["manifest_hash"] for m in manifests}),
         "analysis_source_sha256": sha256_file(__file__),
-        "analysis_dependency_sha256": {name: sha256_file(Path(__file__).with_name(name)) for name in ("runner.py", "figure_bundle.py")},
+        "analysis_dependency_sha256": {
+            **{name: sha256_file(Path(__file__).with_name(name)) for name in ("runner.py", "figure_bundle.py")},
+            **({"src/wolfbench/llm_runtime/" + name: sha256_file(
+                Path(__file__).resolve().parents[1] / "src/wolfbench/llm_runtime" / name)
+                for name in ("simulation.py", "prompt_variants.py")}
+               if mechanism["mechanism_diagnostics"] else {}),
+        },
         "finite_size_fit": {"status": "not_identifiable_single_N", "n_society": jobs[0]["n_society"], "nu": None},
         "cross_model_comparison": {"status": "pending", "available_model": manifests[0]["backend"].get("model")},
         "legacy_raw_results": {"status": "not_applicable_not_imported"},
@@ -619,12 +810,13 @@ def report(run_dirs, output, *, allow_mock=False, protocol_path=None):
         "real_full_llm_episodes": sum(row["analysis_eligible"] and row["real_llm_confirmed"] is True
                                      and row["full_population_llm"] is True for row in jobs),
         "all_planned_results_verified": all(row["analysis_eligible"] for row in jobs),
+        "interrupted_partial_cost_unknown": any(row["status"] == "interrupted" and row["partial_cost_unknown"] is True for row in jobs),
         "notes": NOTES, "jobs": jobs, "episodes": expanded, "coverage": coverage,
         "curves": curves, "clean_pairs": pairs, "threshold_sensitivity": threshold_rows,
-        "crossings": crossings, "coverage_appendix": appendix,
+        "crossings": crossings, "coverage_appendix": appendix, **mechanism,
     }
     output.mkdir(parents=True, exist_ok=False)
-    for name in ("jobs", "episodes", "coverage", "curves", "clean_pairs", "threshold_sensitivity", "crossings"):
+    for name in ("jobs", "episodes", "coverage", "curves", "clean_pairs", "threshold_sensitivity", "crossings", *mechanism):
         _csv(output / (name + ".csv"), result[name])
     with (output / "crossings.json").open("x", encoding="utf-8") as handle:
         json.dump({"schema": "fixed-N-observed-crossings-v1", "crossings": crossings,
