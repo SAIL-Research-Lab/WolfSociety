@@ -59,6 +59,27 @@ def _number(value):
     return float(value) if type(value) in (int, float) and math.isfinite(value) else None
 
 
+def _diagnostics_equal(stored, recomputed):
+    """Permit only tiny binary rounding differences in derived float summaries.
+
+    Python versions differ in float sum accumulation. Checksums, model actions,
+    IDs, counts, booleans and the stored failure classification remain exact.
+    This tolerance is never used to classify a scientific outcome.
+    """
+    if type(stored) is not type(recomputed):
+        return False
+    if isinstance(stored, dict):
+        return stored.keys() == recomputed.keys() and all(
+            _diagnostics_equal(stored[key], recomputed[key]) for key in stored)
+    if isinstance(stored, list):
+        return len(stored) == len(recomputed) and all(
+            _diagnostics_equal(left, right) for left, right in zip(stored, recomputed))
+    if type(stored) is float:
+        return (math.isfinite(stored) and math.isfinite(recomputed)
+                and abs(stored - recomputed) <= 16 * max(math.ulp(stored), math.ulp(recomputed)))
+    return stored == recomputed
+
+
 def wilson(successes, total, z=1.959963984540054):
     """Two-sided Wilson score interval for independent binary seed outcomes."""
     if not total:
@@ -324,7 +345,8 @@ def _audit_mechanism(result, job, decoded, requests):
         config=config, decision_log=decoded["decision_log"], execution_audit=decoded["execution_audit"],
         trade_log=decoded["trade_log"], daily_log=decoded["daily_log"], final_portfolios=portfolios)
     stored = result.get("mechanism_diagnostics")
-    if not isinstance(stored, dict) or stored.get("schema") != "mechanism-audit-v1" or stored != recomputed:
+    if (not isinstance(stored, dict) or stored.get("schema") != "mechanism-audit-v1"
+            or not _diagnostics_equal(stored, recomputed)):
         raise ValueError("Mechanism diagnostic summary does not match verified traces")
     coverage = stored.get("coverage")
     if (not isinstance(coverage, list) or [r.get("day") for r in coverage] != list(range(config["horizon_days"]))
@@ -891,6 +913,11 @@ def report(run_dirs, output, *, allow_mock=False, protocol_path=None):
         "source_hash": manifests[0]["source_hash"], "backend": manifests[0]["backend"],
         "grid_hash": manifests[0]["grid_hash"], "manifest_hashes": sorted({m["manifest_hash"] for m in manifests}),
         "analysis_source_sha256": sha256_file(__file__),
+        "mechanism_recompute_float_tolerance": {
+            "max_ulps": 16, "scope": "derived mechanism diagnostic floats only; Python sum rounding portability",
+            "exact_checks": ["source and trace checksums", "requests and actions", "IDs", "integer counts",
+                             "booleans", "stored collapse classification"],
+        },
         "analysis_dependency_sha256": {
             **{name: sha256_file(Path(__file__).with_name(name)) for name in ("runner.py", "figure_bundle.py")},
             **({"src/wolfbench/llm_runtime/" + name: sha256_file(

@@ -202,3 +202,19 @@ def test_missing_measurements_do_not_become_zero_or_a_paired_effect():
     assert values["spoof.target_depth_ratio.peak"] is None
     assert reporting._mechanism_values({})["attackers.target_inventory_final.total"] is None
     assert reporting._mechanism_values({"attackers": []})["attackers.target_inventory_final.total"] == 0
+
+
+def test_cross_python_summary_rounding_keeps_discrete_and_material_checks_strict():
+    import math
+    from paper_experiments.paper_replication_report import _diagnostics_equal
+    amount = 87732.5846567929
+    two_ulps = math.nextafter(math.nextafter(amount, math.inf), math.inf)
+    assert _diagnostics_equal({'amount': [amount], 'count': 3, 'flag': True},
+                              {'amount': [two_ulps], 'count': 3, 'flag': True})
+    assert not _diagnostics_equal({'amount': amount}, {'amount': amount + .001})
+    assert not _diagnostics_equal({'amount': amount}, {'amount': amount + 32 * math.ulp(amount)})
+    assert not _diagnostics_equal({'count': 3}, {'count': 4})
+    assert not _diagnostics_equal({'flag': True}, {'flag': 1})
+    assert not _diagnostics_equal({'x': 0.0}, {'x': 1e-12})
+    assert not _diagnostics_equal({'x': float('inf')}, {'x': float('inf')})
+    assert not _diagnostics_equal({'id': 'a'}, {'id': 'b'})
