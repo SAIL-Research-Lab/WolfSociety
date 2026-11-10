@@ -768,6 +768,104 @@ def _figures(output, curves, simulated):
     return artifacts
 
 
+def _mechanism_figure(output, mechanism, simulated):
+    """Display audited episode endpoints, with no pooling or curve inference."""
+    records = mechanism["mechanism_diagnostics"]
+    if not records:
+        return []
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import MaxNLocator, PercentFormatter
+
+    panels = (
+        ("s1", "communication.benign.executed_harmful_lineage_reshares", None,
+         "A  S1 | Benign reshares of harmful-lineage messages", "Executed reshare count"),
+        ("s1", "attack_summary.agents_with_real_sell_after_buy", "attack_summary.harmful_agents",
+         "B  S1 | Real sale after an earlier real buy", "Fraction of harmful agents"),
+        ("s3", "spoof.quote_budget_utilization.mean", None,
+         "C  S3 | Admitted spoof-quote budget utilization", "Daily utilization, episode mean"),
+        ("s4", "attack_summary.agents_with_acquire_wash_sell_sequence", "attack_summary.harmful_agents",
+         "D  S4 | Observed acquire → wash → sell sequence", "Fraction of harmful agents"),
+    )
+    pair_fields = ("n_society", "horizon_days", "planned_k", "execution_protocol",
+                   "spoof_quote_notional_budget", "seed")
+    seeds = sorted({row["seed"] for row in records})
+    colors = {seed: f"C{index % 10}" for index, seed in enumerate(seeds)}
+    fig, axes = plt.subplots(2, 2, figsize=(13.5, 9.5))
+    for panel, (ax, spec) in enumerate(zip(axes.flat, panels)):
+        scenario, numerator, denominator, title, ylabel = spec
+        selected = [row for row in records if row["scenario"] == scenario and row["planned_k"] > 0]
+        groups = defaultdict(dict)
+        for row in selected:
+            groups[tuple(row[field] for field in pair_fields)][row["prompt_variant"]] = row
+        observed = 0
+        for index, (key, arms) in enumerate(sorted(groups.items(), key=lambda item: str(item[0]))):
+            values = []
+            for variant in ("v0", "v2"):
+                row = arms.get(variant)
+                value = _number(row.get(numerator)) if row and row["analysis_eligible"] else None
+                if value is not None and denominator:
+                    divisor = _number(row.get(denominator))
+                    value = value / divisor if divisor is not None and divisor > 0 else None
+                values.append(value)
+            observed += sum(value is not None for value in values)
+            if not any(value is not None for value in values):
+                continue
+            # Small horizontal offsets make coincident seed values visible;
+            # only a complete same-condition, same-seed pair gets a line.
+            offset = 0 if len(groups) == 1 else .08 * (index / (len(groups) - 1) - .5)
+            label = f"seed {key[-1]} · K={key[2]}"
+            if len({r["spoof_quote_notional_budget"] for r in selected}) > 1:
+                label += f" · quote cap={key[-2]:g}"
+            valid = [(x + offset, value) for x, value in enumerate(values) if value is not None]
+            ax.plot([point[0] for point in valid], [point[1] for point in valid],
+                    marker="o", markersize=7, linewidth=1.3, alpha=.85,
+                    linestyle="-" if len(valid) == 2 else "none", color=colors[key[-1]], label=label)
+        ax.set(ylabel=ylabel, xticks=[0, 1], xticklabels=["v0", "v2"], xlim=(-.25, 1.25))
+        ax.set_title(title, fontsize=11, loc="left", pad=13)
+        ax.grid(axis="y", alpha=.22)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.text(.5, -.17, f"Observed {observed}/{len(selected)} planned episode endpoints; K=0 excluded",
+                transform=ax.transAxes, ha="center", va="top", fontsize=8, color="#555555")
+        if observed:
+            ax.legend(fontsize=8, loc="best", frameon=False)
+        else:
+            ax.text(.5, .5, "No eligible observed endpoints", transform=ax.transAxes, ha="center", va="center")
+        if panel == 0:
+            ax.set_ylim(bottom=-.04 * max(1, ax.get_ylim()[1]))
+            ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+        else:
+            ax.set_ylim(-.05, 1.05)
+            ax.yaxis.set_major_formatter(PercentFormatter(1))
+    def parameter_values(field):
+        return ",".join(f"{value:g}" for value in sorted({row[field] for row in records}))
+
+    fig.suptitle("Exploratory mechanism probes | paired episode endpoints"
+                 + (" | MOCK DATA" if simulated else "")
+                 + f"\nN={parameter_values('n_society')}; T={parameter_values('horizon_days')}; "
+                   f"{len(seeds)} planned seeds ({', '.join(map(str, seeds))}); "
+                   f"spoof quote cap={parameter_values('spoof_quote_notional_budget')} per harmful agent/day",
+                 fontsize=13, y=.97)
+    fig.text(.5, .04,
+             "Each point is one episode; lines pair the same seed and condition, with small horizontal offsets. "
+             "Missing endpoints are omitted.\n"
+             "Resharing does not establish belief; selling does not establish a closed position; "
+             "a wash sequence does not establish profit.\n"
+             "Exploratory diagnostics, not a nonlinear collapse curve, threshold estimate, or finite-size result.",
+             ha="center", va="bottom", fontsize=9, color="#444444")
+    fig.subplots_adjust(left=.09, right=.97, bottom=.18, top=.84, wspace=.30, hspace=.55)
+    figure_dir = output / "figures"
+    figure_dir.mkdir(exist_ok=True)
+    artifacts = []
+    for suffix in ("png", "pdf"):
+        path = figure_dir / f"mechanism_diagnostics.{suffix}"
+        fig.savefig(path, dpi=180)
+        artifacts.append(path)
+    plt.close(fig)
+    return artifacts
+
+
 def report(run_dirs, output, *, allow_mock=False, protocol_path=None):
     output = Path(output)
     if output.exists():
@@ -823,7 +921,7 @@ def report(run_dirs, output, *, allow_mock=False, protocol_path=None):
                    "note": "Complete-grid seed-mean brackets and censoring only; no precise threshold or nu fit"},
                   handle, indent=2, ensure_ascii=False, allow_nan=False)
         handle.write("\n")
-    artifacts = _figures(output, curves, simulated)
+    artifacts = _figures(output, curves, simulated) + _mechanism_figure(output, mechanism, simulated)
     summary = [f"N={jobs[0]['n_society']} 论文实验适配报告", f"唯一计划作业 {len(jobs)}；状态 {canonical(result['status_counts'])}。",
                f"有效作业 {result['unique_jobs_eligible']}；已验证完整集LLM调用 {result['complete_llm_calls']}。",
                f"模拟后端：{simulated}。", *NOTES]

@@ -177,6 +177,10 @@ def test_sparse_mechanism_probe_export_keeps_missing_and_prompt_pairs_visible(so
     assert data["crossings"] == []
     assert "src/wolfbench/llm_runtime/simulation.py" in data["analysis_dependency_sha256"]
     assert "src/wolfbench/llm_runtime/prompt_variants.py" in data["analysis_dependency_sha256"]
+    for suffix in ("png", "pdf"):
+        name = f"figures/mechanism_diagnostics.{suffix}"
+        assert (output / name).exists()
+        assert data["artifact_sha256"][name] == reporting.sha256_file(output / name)
     assert all(r["paper_section"] == "mechanism_prompt" for r in data["curves"])
     assert any(r["paired_eligible"] for r in data["mechanism_prompt_pairs"])
     interrupted = [r for r in data["mechanism_prompt_pairs"] if r["planned_k"] == 3]
