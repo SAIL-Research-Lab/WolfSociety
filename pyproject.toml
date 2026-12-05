@@ -4,26 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wolfbench"
-version = "0.2.0"
-description = "A controlled financial agent society for harmful-agent scaling and collective-failure evaluation"
+version = "0.3.0"
+description = "Auditable financial-society framework with three manipulation mechanisms"
 readme = "README.md"
-license = "Apache-2.0"
+license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",
-    "scipy>=1.10",
     "networkx>=3.0",
-    "pyyaml>=6.0",
     "pandas>=2.0",
-    "tqdm>=4.65",
-    "click>=8.1",
     "jsonschema>=4.23",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4", "pytest-cov>=4.1", "ruff>=0.1"]
-plot = ["matplotlib>=3.7", "seaborn>=0.12", "PyMuPDF>=1.24.2"]
-llm = ["openai>=1.40"]
+plot = ["matplotlib>=3.7"]
 
 [project.scripts]
 wolfbench = "wolfbench.cli:main"
@@ -31,10 +26,14 @@ wolfbench = "wolfbench.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
-[tool.setuptools.package-data]
-wolfbench = ["config/*.yaml", "config/scenarios/*.yaml"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
 pythonpath = ["src", "."]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

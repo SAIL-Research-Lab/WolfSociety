@@ -1,123 +1,34 @@
-# Secrets and local configuration
+# Credentials and local environments
 .env
 .env.*
 !.env.example
-
-# Python bytecode, environments, and tool caches
-__pycache__/
-*.py[cod]
-*$py.class
-.pytest_cache/
-.coverage
-.coverage.*
-htmlcov/
-.tox/
-.nox/
 .venv/
 .venv-*/
 venv/
-/env/
-/ENV/
-.mypy_cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
 .ruff_cache/
-.pyre/
-.ipynb_checkpoints/
-
-# Python build and packaging artifacts
+.mypy_cache/
+.coverage*
+htmlcov/
 build/
 dist/
 *.egg-info/
-.eggs/
-*.egg
-
-# OS and editor noise
 .DS_Store
-Thumbs.db
 __MACOSX/
 .vscode/
-!.vscode/settings.json
-!.vscode/extensions.json
 
-# Historical code, manuscript sources, and internal review material
-/archive/
-/archive2/
-AuthorKit27/
-paperoutputs/
-/reinforcement_experiments/
-docs/
-
-# Paper-v3 generated artifacts; keep runners, analyses, theory, and configs
-paper_experiments_v3/outputs/
-paper_experiments_v3/cache/
-paper_experiments_v3/manifests/
-paper_experiments_v3/figures/generated/
-paper_experiments_v3/PAPER_STORY.md
-paper_experiments_v3/DELETION_CHECKLIST.md
-
-# Other generated output and scratch directories
-outputs/
+# Explicitly generated evidence and empirical data, never source/documents
+runs/
 output/
-/runs/
-tmp/
+outputs/
+data/
 cache/
-generated/
+tmp/
 test-results/
-playwright-report/
-coverage/
-
-# Historical source is publishable; original generated evidence stays local.
-legacy_experiments/**/cache/
-legacy_experiments/**/outputs/
-legacy_experiments/**/manifests/
-legacy_experiments/**/generated/
-legacy_experiments/**/results/
-legacy_experiments/archive2/figures/
-legacy_experiments/archive2/tables/
-legacy_experiments/archive2/configs/*runtime*.json
-
-# Generated data, figures, papers, archives, and model artifacts
-*.csv
-*.jsonl
-*.png
-*.jpg
-*.jpeg
-*.gif
-*.webp
-*.pdf
-*.pth
+checkpoints/
+*.safetensors
 *.ckpt
 *.pt
-*.safetensors
-*.zip
-*.tar
-*.tar.gz
-*.jsonl.gz
-checkpoints/
-
-# Explicitly published project-page assets
-!website/public/teaser.png
-!website/public/nonlinear-response.png
-!website/public/finite-size-scaling.png
-!website/public/intervention-effects.png
-!website/public/readme-opening-animation.gif
-!website/public/papers/when-harm-scales.pdf
-!website/public/images/wolfsociety-logo.png
-
-# LaTeX build products
-*.aux
-*.blg
-*.fdb_latexmk
-*.fls
-*.log
-*.out
-*.synctex.gz
-
-# WolfBench website dependencies and generated assets
-website/node_modules/
-website/dist/
-website/coverage/
-website/playwright-report/
-website/test-results/
-website/src/assets/
-website/public/icons.svg
-!website/public/images/institutions/*.png
+*.pth

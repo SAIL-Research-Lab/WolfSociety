@@ -9,15 +9,15 @@ Usage: MODEL=served-id REQUESTS_JSONL=episode/llm_audit.jsonl \
          bash scripts/benchmark_vllm.sh [benchmark CLI args]
 
 Input lines contain request_id, system, user, seed and optionally schema.
-The LLM runtime audit JSONL is accepted directly. Each unique agent prompt is
-replayed separately; fewer than NUM_AGENTS source requests is an error.
-Export one full round with 1000 or 2000 agents from a dry run first.
+Each unique request is replayed separately; fewer than NUM_AGENTS source
+requests is an error. Supply explicit DecisionRequest records and a schema.
+The core simulator does not yet generate empirically qualified LLM requests.
 
 Environment: VLLM_BASE_URL=http://127.0.0.1:8000/v1 NUM_AGENTS=1000 ROUNDS=3
   BASE_URL                  Optional override of VLLM_BASE_URL (legacy alias)
   CONCURRENCY=64 REQUEST_TIMEOUT=120 RETRIES=2 MAX_TOKENS=512 TEMPERATURE=.7
   SCHEMA_JSON=path.json       Optional if every input audit row embeds schema
-  BENCH_OUTPUT=output/vllm_benchmark
+  BENCH_OUTPUT=runs/vllm_benchmark
   MODEL_REVISION             Optional declared revision matching server manifest
   CHAT_TEMPLATE_KWARGS_JSON  Optional JSON, e.g. {"enable_thinking":false}
   VLLM_API_KEY               Optional endpoint API key; never written to audit
@@ -44,7 +44,7 @@ args=(--requests-jsonl "$REQUESTS_JSONL" --model "$MODEL"
   --concurrency "${CONCURRENCY:-64}"
   --request-timeout "${REQUEST_TIMEOUT:-120}" --retries "${RETRIES:-2}"
   --max-tokens "${MAX_TOKENS:-512}" --temperature "${TEMPERATURE:-0.7}"
-  --output "${BENCH_OUTPUT:-$PROJECT_DIR/output/vllm_benchmark}")
+  --output "${BENCH_OUTPUT:-$PROJECT_DIR/runs/vllm_benchmark}")
 if [[ -n ${SCHEMA_JSON:-} ]]; then
   args+=(--schema "$SCHEMA_JSON")
 fi
@@ -54,4 +54,4 @@ fi
 if [[ -n ${CHAT_TEMPLATE_KWARGS_JSON:-} ]]; then
   args+=(--chat-template-kwargs "$CHAT_TEMPLATE_KWARGS_JSON")
 fi
-exec "$PYTHON_BIN" -m wolfbench.llm_runtime.backend "${args[@]}" "$@"
+exec "$PYTHON_BIN" -m wolfbench.llm.backend "${args[@]}" "$@"

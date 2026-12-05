@@ -1,0 +1,28 @@
+{
+  "schema_version": "diagnostic_plan_v1",
+  "purpose": "engineering_diagnostic_only",
+  "study": {
+    "n_agents": 12,
+    "seed": 11,
+    "horizon": 12,
+    "k_grid": [0, 1, 3],
+    "llm_count": 0,
+    "llm_placement": "none",
+    "initial_cash": 10000,
+    "initial_inventory": 40,
+    "initial_price": 100
+  },
+  "protocol": {
+    "attack_family": "s1",
+    "burn_in": 2,
+    "attack_stop": 8,
+    "liquidation_horizon": 4,
+    "order_lifetime": 3,
+    "social_feed_visible": true,
+    "trend_return_signal": true,
+    "depth_signal": true,
+    "purpose": "engineering_diagnostic_only"
+  },
+  "seeds": [11, 23, 47],
+  "attacks": ["s1", "s2", "s3"]
+}

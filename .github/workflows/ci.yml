@@ -1,25 +1,9 @@
-name: Python CI
+name: Framework CI
 
 on:
   push:
     branches: [main]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'paper_experiments_v3/**'
-      - 'paper_experiments/**'
-      - 'scripts/**'
-      - 'pyproject.toml'
-      - '.github/workflows/ci.yml'
   pull_request:
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'paper_experiments_v3/**'
-      - 'paper_experiments/**'
-      - 'scripts/**'
-      - 'pyproject.toml'
-      - '.github/workflows/ci.yml'
   workflow_dispatch:
 
 permissions:
@@ -28,47 +12,31 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
-      - name: Install WolfBench
-        run: python -m pip install -e ".[dev,llm,plot]"
-      - name: Run Python tests
-        run: pytest -q
-      - name: Validate server script syntax
+      - name: Install framework and plotting tests
+        run: python -m pip install -e '.[dev,plot]'
+      - name: Run tests
+        run: python -m pytest -q
+      - name: Check source hygiene
         run: |
-          for script in scripts/serve_vllm.sh scripts/benchmark_vllm.sh scripts/run_pilot.sh scripts/run_full_llm_paper.sh scripts/build_paper_figures.sh; do
-            bash -n "$script"
+          python -m ruff check src tests
+          python -m ruff format --check src tests
+      - name: Check reproducible diagnostic workflow
+        run: python -m wolfbench run-study --config examples/diagnostic_plan.json --output runs/ci-workflow
+      - name: Check the supported attack registry
+        run: python -m wolfbench attacks
+      - name: Exercise all three mechanisms without model calls
+        run: |
+          for attack in s1 s2 s3; do
+            python -m wolfbench diagnose --attack "$attack" --n-agents 12 --horizon 12 --k 3
           done
-      - name: Plan full-LLM mock integration
-        run: >-
-          python -m paper_experiments.runner plan --mock --stage smoke
-          --families all --sizes 8 --seeds 9001 --horizon 2
-          --manifest runs/ci/manifest.json
-      - name: Run full-LLM mock integration
-        run: python -m paper_experiments.runner run --manifest runs/ci/manifest.json --output runs/ci
-      - name: Export independent requests for GPU benchmark
+      - name: Validate optional service scripts
         run: |
-          python scripts/export_initial_requests.py --n-agents 1000 --output runs/ci/initial-1000.jsonl
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          rows = [json.loads(line) for line in Path("runs/ci/initial-1000.jsonl").read_text().splitlines()]
-          assert len(rows) == 1000
-          assert len({row["request_id"] for row in rows}) == 1000
-          assert all(row["system"] and row["user"] and row["schema"] for row in rows)
-          PY
-      - name: Check CLI scenario package data
-        run: wolfbench scenarios
-      - name: Run a deterministic smoke episode
-        run: wolfbench run --scenario s1 --alpha 0.02 --n-society 40 --seed 1
-      - name: Validate paper-v3 integration without an external API
-        run: >-
-          python -m paper_experiments_v3.experiments.p00_validate
-          --profile smoke
-          --mock
-          --quota-mode standard
+          bash -n scripts/serve_vllm.sh
+          bash -n scripts/benchmark_vllm.sh
