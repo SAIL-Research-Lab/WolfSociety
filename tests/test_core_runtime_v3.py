@@ -201,11 +201,30 @@ def test_default_v2_entire_json_matches_pre_extension_frozen_regression(family, 
     frozen = json.loads(gzip.decompress(path.read_bytes()))
     # The original pre-extension hashes still authenticate the complete fixtures.
     assert canonical_hash(frozen) == expected
-    _assert_frozen_json(json.loads(json.dumps(result)), frozen)
+    _assert_frozen_diagnostic(json.loads(json.dumps(result)), frozen)
+
+
+def _assert_frozen_diagnostic(actual, expected):
+    # NumPy uniform sampling may fuse multiply/add on one architecture only.
+    # Authenticate each population before comparing its tiny numeric drift;
+    # never accept arbitrary/mismatched population hashes.
+    for result in (actual, expected):
+        digest = canonical_hash(result["population"])
+        assert result["hashes"]["population"] == digest
+        assert result["assignment"]["population_hash"] == digest
+    normalized = {
+        **actual,
+        "hashes": {**actual["hashes"], "population": expected["hashes"]["population"]},
+        "assignment": {
+            **actual["assignment"],
+            "population_hash": expected["assignment"]["population_hash"],
+        },
+    }
+    _assert_frozen_json(normalized, expected)
 
 
 def _assert_frozen_json(actual, expected, path="root"):
-    """Compare every field; allow only bounded libm roundoff in post sentiments."""
+    """Compare every field with narrowly scoped, bounded numerical roundoff."""
     assert type(actual) is type(expected), path
     if isinstance(expected, dict):
         assert actual.keys() == expected.keys(), path
@@ -215,8 +234,14 @@ def _assert_frozen_json(actual, expected, path="root"):
         assert len(actual) == len(expected), path
         for index, (left, right) in enumerate(zip(actual, expected, strict=True)):
             _assert_frozen_json(left, right, f"{path}[{index}]")
-    elif isinstance(expected, float) and path.endswith(".sentiment"):
-        # math.tanh can differ in the last bits between macOS and Linux libm.
+    elif isinstance(expected, float) and (
+        path.endswith(".sentiment")
+        or (
+            path.startswith("root.population.participants[")
+            and path.endswith(".profile.risk_tolerance")
+        )
+    ):
+        # NumPy uniform and math.tanh can differ in their last bits across CPUs.
         # Do not round production values or relax any economic/discrete fields.
         assert math.isfinite(actual) and math.isfinite(expected), path
         assert abs(actual - expected) <= 4 * max(math.ulp(actual), math.ulp(expected)), (
@@ -241,3 +266,19 @@ def test_frozen_comparison_rejects_changes_beyond_sentiment_roundoff():
     ):
         with pytest.raises(AssertionError):
             _assert_frozen_json({**expected, key: value}, expected)
+
+
+def test_frozen_population_roundoff_requires_valid_hashes_and_exact_accounts():
+    path = Path(__file__).parent / "fixtures" / "core_diagnostic_v2" / "s1.json.gz"
+    frozen = json.loads(gzip.decompress(path.read_bytes()))
+    actual = deepcopy(frozen)
+    profile = actual["population"]["participants"][2]["profile"]
+    profile["risk_tolerance"] = math.nextafter(profile["risk_tolerance"], 0.0)
+    with pytest.raises(AssertionError):
+        _assert_frozen_diagnostic(actual, frozen)
+    digest = canonical_hash(actual["population"])
+    actual["hashes"]["population"] = actual["assignment"]["population_hash"] = digest
+    _assert_frozen_diagnostic(actual, frozen)
+    actual["initial_accounts"]["p000000"]["cash"] += 1
+    with pytest.raises(AssertionError):
+        _assert_frozen_diagnostic(actual, frozen)
