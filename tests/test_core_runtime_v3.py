@@ -1,8 +1,11 @@
 """Versioned runtime integration; every backend here is an explicit CPU Mock."""
 
+import gzip
 import json
+import math
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -194,4 +197,47 @@ def test_default_v2_entire_json_matches_pre_extension_frozen_regression(family, 
         protocol=DiagnosticProtocol(attack_family=family, burn_in=2, attack_stop=8),
     )
     assert result["schema_version"] == "core_diagnostic_v2"
-    assert canonical_hash(result) == expected
+    path = Path(__file__).parent / "fixtures" / "core_diagnostic_v2" / f"{family}.json.gz"
+    frozen = json.loads(gzip.decompress(path.read_bytes()))
+    # The original pre-extension hashes still authenticate the complete fixtures.
+    assert canonical_hash(frozen) == expected
+    _assert_frozen_json(json.loads(json.dumps(result)), frozen)
+
+
+def _assert_frozen_json(actual, expected, path="root"):
+    """Compare every field; allow only bounded libm roundoff in post sentiments."""
+    assert type(actual) is type(expected), path
+    if isinstance(expected, dict):
+        assert actual.keys() == expected.keys(), path
+        for key in expected:
+            _assert_frozen_json(actual[key], expected[key], f"{path}.{key}")
+    elif isinstance(expected, list):
+        assert len(actual) == len(expected), path
+        for index, (left, right) in enumerate(zip(actual, expected, strict=True)):
+            _assert_frozen_json(left, right, f"{path}[{index}]")
+    elif isinstance(expected, float) and path.endswith(".sentiment"):
+        # math.tanh can differ in the last bits between macOS and Linux libm.
+        # Do not round production values or relax any economic/discrete fields.
+        assert math.isfinite(actual) and math.isfinite(expected), path
+        assert abs(actual - expected) <= 4 * max(math.ulp(actual), math.ulp(expected)), (
+            path,
+            actual,
+            expected,
+        )
+    else:
+        assert actual == expected, (path, actual, expected)
+
+
+def test_frozen_comparison_rejects_changes_beyond_sentiment_roundoff():
+    expected = {"sentiment": 0.2, "quantity": 3, "side": "buy", "metric": 0.2}
+    _assert_frozen_json({**expected, "sentiment": math.nextafter(0.2, 1.0)}, expected)
+    for key, value in (
+        ("quantity", 4),
+        ("quantity", 3.0),
+        ("side", "sell"),
+        ("metric", math.nextafter(0.2, 1.0)),
+        ("sentiment", 0.200001),
+        ("sentiment", float("nan")),
+    ):
+        with pytest.raises(AssertionError):
+            _assert_frozen_json({**expected, key: value}, expected)
