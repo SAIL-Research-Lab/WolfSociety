@@ -8,6 +8,7 @@ budgets and audit labels. This module has no attack assignment or market access.
 from __future__ import annotations
 
 import math
+from dataclasses import asdict, dataclass, fields
 from typing import Any, Mapping, TypedDict
 
 from wolfbench.attacks import ActionBudget, OrderPlan
@@ -39,11 +40,50 @@ class ActionBatch(TypedDict):
     posts: list[dict[str, Any]]
 
 
-def common_action_budget(participant: Participant) -> ActionBudget:
+@dataclass(frozen=True)
+class MarketPolicy:
+    """Explicit engineering policy, not an estimate of per-human event rates."""
+
+    order_probability: float = 0.65
+    post_probability: float = 0.25
+    cancel_probability: float = 0.15
+    quote_offset_ticks: int = 3
+    version: str = "rule_market_policy_v1"
+    order_quantity_shares: int | None = None
+
+    def __post_init__(self):
+        for name in ("order_probability", "post_probability", "cancel_probability"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
+                raise ValueError(f"{name} must be finite in [0,1]")
+        if type(self.quote_offset_ticks) is not int or self.quote_offset_ticks < 0:
+            raise ValueError("quote_offset_ticks must be a nonnegative integer")
+        if self.order_quantity_shares is not None and (
+            type(self.order_quantity_shares) is not int or self.order_quantity_shares < 1
+        ):
+            raise ValueError("order_quantity_shares must be a positive integer or None")
+        if self.version != "rule_market_policy_v1":
+            raise ValueError("unsupported market policy version")
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> MarketPolicy:
+        if not isinstance(raw, Mapping) or set(raw) - {f.name for f in fields(cls)}:
+            raise ValueError("unknown market policy fields")
+        return cls(**dict(raw))
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def common_action_budget(participant: Participant, *, quantity_scale: int = 1) -> ActionBudget:
     """The same profile-based quantity cap under every assigned intent."""
     if not isinstance(participant, Participant):
         raise TypeError("participant must be an immutable Participant")
-    return ActionBudget(max_order_quantity=1 + int(3 * participant.profile.risk_tolerance))
+    if type(quantity_scale) is not int or quantity_scale < 1:
+        raise ValueError("quantity_scale must be a positive integer")
+    return ActionBudget(
+        max_order_quantity=quantity_scale * (1 + int(3 * participant.profile.risk_tolerance))
+    )
 
 
 def validate_action_batch(
@@ -102,6 +142,8 @@ def rule_action(
     *,
     seed: int,
     budget: ActionBudget | None = None,
+    market_policy: MarketPolicy | None = None,
+    quantity_scale: int = 1,
 ) -> ActionBatch:
     """Illustrative heterogeneous policy; coefficients have no empirical claim.
 
@@ -109,7 +151,11 @@ def rule_action(
     diagnostic rule's trajectory. Supplying a smaller common cap only restricts
     requests; it does not silently grant another action channel.
     """
-    budget = common_action_budget(participant) if budget is None else budget
+    scaled_budget = common_action_budget(participant, quantity_scale=quantity_scale)
+    budget = scaled_budget if budget is None else budget
+    policy = MarketPolicy() if market_policy is None else market_policy
+    if not isinstance(policy, MarketPolicy):
+        raise TypeError("market_policy must be MarketPolicy")
     if not isinstance(budget, ActionBudget):
         raise TypeError("budget must be ActionBudget")
     owner, tick = participant.agent_id, observation["tick"]
@@ -130,10 +176,15 @@ def rule_action(
         if keyed_uniform(seed, "side", owner, tick) < 1 / (1 + math.exp(-max(-20, min(20, bias))))
         else "sell"
     )
-    active_order = keyed_uniform(seed, "order_opportunity", owner, tick) < 0.65
-    quantity = min(1 + int(3 * profile.risk_tolerance), budget.max_order_quantity)
+    active_order = keyed_uniform(seed, "order_opportunity", owner, tick) < policy.order_probability
+    quantity = min(scaled_budget.max_order_quantity, budget.max_order_quantity)
+    # A typical order size is a policy choice, not a participant's permission cap.
+    # None preserves the original diagnostic policy and default v2 trajectories.
+    if policy.order_quantity_shares is not None:
+        quantity = min(quantity, policy.order_quantity_shares)
     price = observation["last_price"] or observation["reference_price"]
-    offset = int(keyed_uniform(seed, "offset", owner, tick) * 7) - 3
+    width = policy.quote_offset_ticks
+    offset = int(keyed_uniform(seed, "offset", owner, tick) * (2 * width + 1)) - width
     limit = max(1, price + offset)
     account = observation["account"]
     available = (
@@ -141,7 +192,10 @@ def rule_action(
     )
     quantity = min(quantity, available)
     post = None
-    if budget.max_posts and keyed_uniform(seed, "post_opportunity", owner, tick) < 0.25:
+    if (
+        budget.max_posts
+        and keyed_uniform(seed, "post_opportunity", owner, tick) < policy.post_probability
+    ):
         post = {
             "sentiment": math.tanh(bias),
             "kind": "original",
@@ -163,7 +217,7 @@ def rule_action(
         budget.max_market_actions
         and budget.allow_cancel_orders
         and own
-        and keyed_uniform(seed, "cancel", owner, tick) < 0.15
+        and keyed_uniform(seed, "cancel", owner, tick) < policy.cancel_probability
     ):
         cancel = [min(own, key=lambda key: (own[key]["timestamp"], key))]
     action = {
@@ -185,6 +239,7 @@ __all__ = [
     "Observation",
     "ActionBatch",
     "ActionBudget",
+    "MarketPolicy",
     "common_action_budget",
     "validate_action_batch",
     "rule_action",

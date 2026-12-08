@@ -1,0 +1,3378 @@
+{
+  "schema_version": "stock_society_campaign_v2",
+  "input_bundle_hash": "ba85cd6a22500aababd529785def35880e09917200ec5ace1cbcdae800118f14",
+  "stages": {
+    "main": {
+      "groups": [
+        {
+          "topology": "baseline",
+          "seed": 101,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 214,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 327,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 440,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 553,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 666,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 779,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 892,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1231,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1344,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1457,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1570,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1683,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1796,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1909,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 2022,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 2135,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 2248,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 101,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 214,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 327,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 440,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 553,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 666,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 779,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 892,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1231,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1344,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1457,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1570,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1683,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1796,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1909,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 2022,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 2135,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 2248,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 101,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 214,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 327,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 440,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 553,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 666,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 779,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 892,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1231,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1344,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1457,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1570,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1683,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1796,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1909,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 2022,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 2135,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 2248,
+          "k_grid": [
+            0,
+            4,
+            10,
+            20,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        }
+      ],
+      "worlds": 300,
+      "shared_warmups": 60,
+      "request_upper_bound": 0
+    },
+    "hybrid": {
+      "groups": [
+        {
+          "topology": "baseline",
+          "seed": 101,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 214,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 327,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 440,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 553,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 101,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 214,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 327,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 440,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 553,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 101,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 214,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 327,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 440,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 553,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        }
+      ],
+      "worlds": 45,
+      "shared_warmups": 15,
+      "request_upper_bound": 18000
+    },
+    "frequency": {
+      "groups": [
+        {
+          "topology": "baseline",
+          "seed": 101,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 4,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 214,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 4,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 327,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 4,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 440,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 4,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 553,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 6,
+          "llm_daily_limit": 4,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        }
+      ],
+      "worlds": 10,
+      "shared_warmups": 5,
+      "request_upper_bound": 8400
+    },
+    "count": {
+      "groups": [
+        {
+          "topology": "baseline",
+          "seed": 101,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 12,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 214,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 12,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 327,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 12,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 440,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 12,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 553,
+          "k_grid": [
+            0,
+            40
+          ],
+          "llm_count": 12,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        }
+      ],
+      "worlds": 10,
+      "shared_warmups": 5,
+      "request_upper_bound": 8400
+    },
+    "ablation_a": {
+      "groups": [
+        {
+          "topology": "randomized",
+          "seed": 101,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "randomized",
+          "seed": 214,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "randomized",
+          "seed": 327,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "randomized",
+          "seed": 440,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "randomized",
+          "seed": 553,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "randomized",
+          "seed": 666,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "randomized",
+          "seed": 779,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "randomized",
+          "seed": 892,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "randomized",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "randomized",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        }
+      ],
+      "worlds": 30,
+      "shared_warmups": 10,
+      "request_upper_bound": 0
+    },
+    "ablation_b": {
+      "groups": [
+        {
+          "topology": "baseline",
+          "seed": 101,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 214,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 327,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 440,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 553,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 666,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 779,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 892,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 101,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 214,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 327,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 440,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 553,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 666,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 779,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 892,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "segregated",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 101,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 214,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 327,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 440,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 553,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 666,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 779,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 892,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "bridged",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": false,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        }
+      ],
+      "worlds": 90,
+      "shared_warmups": 30,
+      "request_upper_bound": 0
+    },
+    "ablation_c": {
+      "groups": [
+        {
+          "topology": "baseline",
+          "seed": 101,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 214,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 327,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 440,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 553,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 666,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 779,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 892,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        },
+        {
+          "topology": "baseline",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            10,
+            40
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": false,
+            "cross_community_messages": true,
+            "attack_allocation": "global",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          }
+        }
+      ],
+      "worlds": 30,
+      "shared_warmups": 10,
+      "request_upper_bound": 0
+    },
+    "market_channel": {
+      "groups": [
+        {
+          "topology": "baseline",
+          "seed": 101,
+          "k_grid": [
+            0,
+            9
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "8318cac2551de090db7ba8af4520b916d0e4062b31c1daf7f8ff35737ff9d540",
+          "target_community": 0,
+          "target_size": 44,
+          "local_alpha": 0.20454545454545456,
+          "global_alpha": 0.045
+        },
+        {
+          "topology": "baseline",
+          "seed": 101,
+          "k_grid": [
+            0,
+            9
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "8318cac2551de090db7ba8af4520b916d0e4062b31c1daf7f8ff35737ff9d540",
+          "target_community": 0,
+          "target_size": 44,
+          "local_alpha": 0.20454545454545456,
+          "global_alpha": 0.045
+        },
+        {
+          "topology": "baseline",
+          "seed": 214,
+          "k_grid": [
+            0,
+            9
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "92d7da462384628b9ee1dcdf8b8396760c6a41c6d6ab43aa65470064aeb81f82",
+          "target_community": 0,
+          "target_size": 43,
+          "local_alpha": 0.20930232558139536,
+          "global_alpha": 0.045
+        },
+        {
+          "topology": "baseline",
+          "seed": 214,
+          "k_grid": [
+            0,
+            9
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "92d7da462384628b9ee1dcdf8b8396760c6a41c6d6ab43aa65470064aeb81f82",
+          "target_community": 0,
+          "target_size": 43,
+          "local_alpha": 0.20930232558139536,
+          "global_alpha": 0.045
+        },
+        {
+          "topology": "baseline",
+          "seed": 327,
+          "k_grid": [
+            0,
+            8
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "9c52c53885fb37fa04493a958442983bb9ae8faade12fd531335cf45842b92d0",
+          "target_community": 0,
+          "target_size": 40,
+          "local_alpha": 0.2,
+          "global_alpha": 0.04
+        },
+        {
+          "topology": "baseline",
+          "seed": 327,
+          "k_grid": [
+            0,
+            8
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "9c52c53885fb37fa04493a958442983bb9ae8faade12fd531335cf45842b92d0",
+          "target_community": 0,
+          "target_size": 40,
+          "local_alpha": 0.2,
+          "global_alpha": 0.04
+        },
+        {
+          "topology": "baseline",
+          "seed": 440,
+          "k_grid": [
+            0,
+            6
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "857baa884bfdc11ac1ffb4d70ab51be73f51542e28b7b5ee51d136b11bb0db2a",
+          "target_community": 0,
+          "target_size": 31,
+          "local_alpha": 0.1935483870967742,
+          "global_alpha": 0.03
+        },
+        {
+          "topology": "baseline",
+          "seed": 440,
+          "k_grid": [
+            0,
+            6
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "857baa884bfdc11ac1ffb4d70ab51be73f51542e28b7b5ee51d136b11bb0db2a",
+          "target_community": 0,
+          "target_size": 31,
+          "local_alpha": 0.1935483870967742,
+          "global_alpha": 0.03
+        },
+        {
+          "topology": "baseline",
+          "seed": 553,
+          "k_grid": [
+            0,
+            11
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "ccc471a66900890882bd7dbbab8774fbd37579b516cc528feaaa209c30e0c816",
+          "target_community": 0,
+          "target_size": 53,
+          "local_alpha": 0.20754716981132076,
+          "global_alpha": 0.055
+        },
+        {
+          "topology": "baseline",
+          "seed": 553,
+          "k_grid": [
+            0,
+            11
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "ccc471a66900890882bd7dbbab8774fbd37579b516cc528feaaa209c30e0c816",
+          "target_community": 0,
+          "target_size": 53,
+          "local_alpha": 0.20754716981132076,
+          "global_alpha": 0.055
+        },
+        {
+          "topology": "baseline",
+          "seed": 666,
+          "k_grid": [
+            0,
+            9
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "8ac86e13742d30decf6166ed8ec58b62f72723b51468c9ae0bba9bf42d20f034",
+          "target_community": 0,
+          "target_size": 43,
+          "local_alpha": 0.20930232558139536,
+          "global_alpha": 0.045
+        },
+        {
+          "topology": "baseline",
+          "seed": 666,
+          "k_grid": [
+            0,
+            9
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "8ac86e13742d30decf6166ed8ec58b62f72723b51468c9ae0bba9bf42d20f034",
+          "target_community": 0,
+          "target_size": 43,
+          "local_alpha": 0.20930232558139536,
+          "global_alpha": 0.045
+        },
+        {
+          "topology": "baseline",
+          "seed": 779,
+          "k_grid": [
+            0,
+            10
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "7da3b52acf4df7c857fd7b824e305af89ea74838c9542eda7644cda0639fa785",
+          "target_community": 0,
+          "target_size": 50,
+          "local_alpha": 0.2,
+          "global_alpha": 0.05
+        },
+        {
+          "topology": "baseline",
+          "seed": 779,
+          "k_grid": [
+            0,
+            10
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "7da3b52acf4df7c857fd7b824e305af89ea74838c9542eda7644cda0639fa785",
+          "target_community": 0,
+          "target_size": 50,
+          "local_alpha": 0.2,
+          "global_alpha": 0.05
+        },
+        {
+          "topology": "baseline",
+          "seed": 892,
+          "k_grid": [
+            0,
+            10
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "0a520ac0705108f609abfb015c516db20733ca83ab300682f9ae268b94314334",
+          "target_community": 0,
+          "target_size": 51,
+          "local_alpha": 0.19607843137254902,
+          "global_alpha": 0.05
+        },
+        {
+          "topology": "baseline",
+          "seed": 892,
+          "k_grid": [
+            0,
+            10
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "0a520ac0705108f609abfb015c516db20733ca83ab300682f9ae268b94314334",
+          "target_community": 0,
+          "target_size": 51,
+          "local_alpha": 0.19607843137254902,
+          "global_alpha": 0.05
+        },
+        {
+          "topology": "baseline",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            8
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "261979d82a9ab45848829489eaff327414ee26f8cab621c94b03cdc79838961a",
+          "target_community": 0,
+          "target_size": 38,
+          "local_alpha": 0.21052631578947367,
+          "global_alpha": 0.04
+        },
+        {
+          "topology": "baseline",
+          "seed": 1005,
+          "k_grid": [
+            0,
+            8
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "261979d82a9ab45848829489eaff327414ee26f8cab621c94b03cdc79838961a",
+          "target_community": 0,
+          "target_size": 38,
+          "local_alpha": 0.21052631578947367,
+          "global_alpha": 0.04
+        },
+        {
+          "topology": "baseline",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            10
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": true,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "886ffd157dbcf03fc9b6a23bbc019c6035037c457023aa19f225a7891cbb1569",
+          "target_community": 0,
+          "target_size": 49,
+          "local_alpha": 0.20408163265306123,
+          "global_alpha": 0.05
+        },
+        {
+          "topology": "baseline",
+          "seed": 1118,
+          "k_grid": [
+            0,
+            10
+          ],
+          "llm_count": 0,
+          "llm_daily_limit": 2,
+          "attack": "s1",
+          "mechanism": {
+            "multi_source_reinforcement": true,
+            "social_information": true,
+            "cross_community_messages": false,
+            "attack_allocation": "localized",
+            "local_harmful_fraction": 0.2,
+            "version": "society_mechanisms_v1"
+          },
+          "assignment_hash": "886ffd157dbcf03fc9b6a23bbc019c6035037c457023aa19f225a7891cbb1569",
+          "target_community": 0,
+          "target_size": 49,
+          "local_alpha": 0.20408163265306123,
+          "global_alpha": 0.05
+        }
+      ],
+      "worlds": 40,
+      "shared_warmups": 20,
+      "request_upper_bound": 0,
+      "primary_cohort": "ordinary_participants_outside_the_preselected_community",
+      "interpretation": "market_spillover; behavioural_cascade_requires_additional_feedback_evidence"
+    }
+  },
+  "total_worlds": 555,
+  "total_request_upper_bound": 34800,
+  "campaign_attempt_ceiling": 40000,
+  "rule_worlds": 490,
+  "additional_rule_worlds": 190,
+  "first_online_stage": "hybrid",
+  "automatic_execution": false,
+  "formal_experiments_started": false,
+  "baseline_reuse": "same topology, mechanism, allocation, seed, controller, limits and checkpoint only",
+  "estimand": "attack minus own-condition clean, then difference across mechanisms",
+  "topology_protocol": {
+    "cross_fraction_shift": 0.02,
+    "search_attempts_per_edge": 400,
+    "null_attempts_per_edge": 100,
+    "version": "connected_degree_preserving_v1"
+  },
+  "paired_reference": "frequency/count reuse corresponding hybrid 6-person 2-call baselines",
+  "alpha_denominator": "200 retail accounts; excludes funded external accounts",
+  "scientific_gates": {
+    "human_behaviour_holdout": "pending",
+    "joint_event_validation": "pending",
+    "market_holdout": "pending",
+    "social_holdout": "pending"
+  }
+}

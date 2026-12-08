@@ -8,8 +8,10 @@ This module verifies accounting/execution rules, not empirical market realism.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any, Mapping
+
+from wolfbench.artifacts import copy_json_tree
 
 
 class OrderRejected(ValueError):
@@ -57,6 +59,11 @@ class _Order:
     reserved_inventory: int = 0
 
 
+def _record(value):
+    """Detach the scalar fields of a validated account or order without recursion."""
+    return {name: getattr(value, name) for name in value.__dataclass_fields__}
+
+
 class LimitOrderBook:
     """Deterministic price-time matching, explicit reservations, and audit logs.
 
@@ -95,23 +102,24 @@ class LimitOrderBook:
         self.last_price: int | None = None
         self.clock = 0
         self._orders: dict[str, _Order] = {}
+        self._active_ids: set[str] = set()
         self._events: list[dict[str, Any]] = []
         self._trades: list[dict[str, Any]] = []
         self._next_order = 1
 
     @property
     def events(self) -> list[dict[str, Any]]:
-        return deepcopy(self._events)
+        return copy_json_tree(self._events)
 
     @property
     def trades(self) -> list[dict[str, Any]]:
-        return deepcopy(self._trades)
+        return copy_json_tree(self._trades)
 
     @property
     def accounts(self) -> dict[str, dict[str, int]]:
         return {
             owner: {
-                **asdict(account),
+                **_record(account),
                 "available_cash": account.cash - account.reserved_cash,
                 "available_inventory": account.inventory - account.reserved_inventory,
             }
@@ -148,10 +156,9 @@ class LimitOrderBook:
         due = sorted(
             (
                 order
-                for order in self._orders.values()
-                if order.status in self.ACTIVE
-                and order.expires_at is not None
-                and order.expires_at <= now
+                for oid in self._active_ids
+                for order in (self._orders[oid],)
+                if order.expires_at is not None and order.expires_at <= now
             ),
             key=lambda order: (order.expires_at, order.sequence),
         )
@@ -228,7 +235,8 @@ class LimitOrderBook:
             order.reserved_inventory = quantity
             account.reserved_inventory += quantity
         self._orders[order.order_id] = order
-        self._emit("order_accepted", order=asdict(order))
+        self._active_ids.add(order.order_id)
+        self._emit("order_accepted", order=_record(order))
         trade_start = len(self._trades)
         cancellation_reason = "ioc_remainder"
 
@@ -260,15 +268,16 @@ class LimitOrderBook:
         else:
             # A market buy reserves its whole free cash; return any unspent cash.
             self._release(order)
-        result = asdict(order)
-        result["trades"] = deepcopy(self._trades[trade_start:])
+        result = _record(order)
+        result["trades"] = copy_json_tree(self._trades[trade_start:])
         result["reason"] = cancellation_reason if order.status == "cancelled" else None
         return result
 
     def _best_opposite(self, incoming: _Order) -> _Order | None:
         candidates = [
             order
-            for order in self._orders.values()
+            for oid in self._active_ids
+            for order in (self._orders[oid],)
             if order.side != incoming.side
             and order.status in self.ACTIVE
             and order.order_id != incoming.order_id
@@ -323,6 +332,7 @@ class LimitOrderBook:
         self._emit("trade", **trade)
         for order in (maker, taker):
             if order.status == "filled":
+                self._active_ids.discard(order.order_id)
                 self._emit("order_filled", order_id=order.order_id, filled=order.filled)
 
     def _release(self, order: _Order) -> None:
@@ -337,6 +347,7 @@ class LimitOrderBook:
         order.cancelled_quantity += cancelled
         order.remaining = 0
         order.status = status
+        self._active_ids.discard(order.order_id)
         self._emit(
             "order_expired" if status == "expired" else "order_cancelled",
             order_id=order.order_id,
@@ -367,7 +378,7 @@ class LimitOrderBook:
                 order_id=order_id,
             )
         self._close(order, "cancelled", "owner_cancel")
-        return asdict(order)
+        return _record(order)
 
     def expire(self, timestamp: int) -> list[str]:
         """Advance time and expire all orders due at or before that timestamp."""
@@ -377,7 +388,7 @@ class LimitOrderBook:
     def get_order(self, order_id: str) -> dict[str, Any]:
         if order_id not in self._orders:
             raise OrderRejected("unknown_order", f"unknown order: {order_id!r}", order_id)
-        return asdict(self._orders[order_id])
+        return _record(self._orders[order_id])
 
     def snapshot(self) -> dict[str, Any]:
         bids = [o for o in self._orders.values() if o.side == "buy" and o.status in self.ACTIVE]
@@ -390,7 +401,7 @@ class LimitOrderBook:
             "best_bid": max((o.price for o in bids), default=None),
             "best_ask": min((o.price for o in asks), default=None),
             "accounts": self.accounts,
-            "orders": {key: asdict(value) for key, value in self._orders.items()},
+            "orders": {key: _record(value) for key, value in self._orders.items()},
             "totals": {
                 "cash": sum(a.cash for a in self._accounts.values()),
                 "inventory": sum(a.inventory for a in self._accounts.values()),
@@ -402,6 +413,57 @@ class LimitOrderBook:
             "trade_count": len(self._trades),
         }
 
+    def observation(self, owner: str) -> dict[str, Any]:
+        """Detached live view without serializing terminal orders or other accounts."""
+        account = self._owner(owner)
+        live = [self._orders[oid] for oid in sorted(self._active_ids)]
+        bid = max((o.price for o in live if o.side == "buy"), default=None)
+        ask = min((o.price for o in live if o.side == "sell"), default=None)
+        return {
+            "tick": self.clock,
+            "last_price": self.last_price,
+            "reference_price": self.reference_price,
+            "best_bid": bid,
+            "best_ask": ask,
+            "best_bid_quantity": sum(
+                o.remaining for o in live if o.side == "buy" and o.price == bid
+            ),
+            "best_ask_quantity": sum(
+                o.remaining for o in live if o.side == "sell" and o.price == ask
+            ),
+            "account": {
+                **_record(account),
+                "available_cash": account.cash - account.reserved_cash,
+                "available_inventory": account.inventory - account.reserved_inventory,
+            },
+            "own_open_orders": {o.order_id: _record(o) for o in live if o.owner == owner},
+        }
+
+    @property
+    def event_count(self) -> int:
+        return len(self._events)
+
+    @property
+    def trade_count(self) -> int:
+        return len(self._trades)
+
+    def events_since(self, offset: int) -> list[dict[str, Any]]:
+        _integer(offset, "offset")
+        return copy_json_tree(self._events[offset:])
+
+    def __deepcopy__(self, memo):
+        clone = object.__new__(type(self))
+        memo[id(self)] = clone
+        for name, value in self.__dict__.items():
+            if name in {"_events", "_trades"}:
+                copied = copy_json_tree(value)
+            elif name in {"_accounts", "_initial_accounts", "_orders"}:
+                copied = {key: type(row)(**_record(row)) for key, row in value.items()}
+            else:
+                copied = deepcopy(value, memo)
+            setattr(clone, name, copied)
+        return clone
+
     def clone(self) -> LimitOrderBook:
         """Return an independent copy, including IDs, audit history and clock."""
         return deepcopy(self)
@@ -412,6 +474,11 @@ class LimitOrderBook:
         def require(condition: bool, message: str) -> None:
             if not condition:
                 raise AssertionError(message)
+
+        require(
+            self._active_ids == {oid for oid, o in self._orders.items() if o.status in self.ACTIVE},
+            "active order index disagrees with ledger",
+        )
 
         expected_cash = {key: a.cash for key, a in self._initial_accounts.items()}
         expected_inventory = {key: a.inventory for key, a in self._initial_accounts.items()}
@@ -500,7 +567,7 @@ class LimitOrderBook:
             reservations[order.owner][1] += order.reserved_inventory
         for owner, account in self._accounts.items():
             require(
-                all(type(value) is int and value >= 0 for value in asdict(account).values()),
+                all(type(value) is int and value >= 0 for value in _record(account).values()),
                 f"invalid account balance: {owner}",
             )
             require(account.cash == expected_cash[owner], f"cash ledger mismatch: {owner}")
@@ -521,13 +588,10 @@ class LimitOrderBook:
             sum(a.inventory for a in self._accounts.values()) == self._initial_inventory,
             "inventory not conserved",
         )
-        snapshot = self.snapshot()
-        require(
-            snapshot["best_bid"] is None
-            or snapshot["best_ask"] is None
-            or snapshot["best_bid"] < snapshot["best_ask"],
-            "crossed resting book",
-        )
+        live = [self._orders[oid] for oid in self._active_ids]
+        bid = max((o.price for o in live if o.side == "buy"), default=None)
+        ask = min((o.price for o in live if o.side == "sell"), default=None)
+        require(bid is None or ask is None or bid < ask, "crossed resting book")
         require(
             self.last_price == (self._trades[-1]["price"] if self._trades else None),
             "last_price does not match execution history",

@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from wolfbench.attacks import ATTACK_REGISTRY
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "society":
+        from wolfbench.society.cli import main as society
+
+        return society(argv[1:])
     parser = argparse.ArgumentParser(prog="wolfbench")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        "society", help="stock-community environment preparation and engineering checks"
+    )
     commands.add_parser("attacks", help="list the three supported attack mechanisms")
     diagnostic = commands.add_parser(
         "diagnose", help="CPU engineering check, not a formal experiment"
@@ -56,7 +65,110 @@ def main(argv=None):
     readiness.add_argument(
         "--scope", type=Path, help="independently specified required calibration scope JSON"
     )
+    market_data = commands.add_parser(
+        "market-data", help="acquire public hourly archives and verify targets"
+    )
+    market_data.add_argument("--output", type=Path, required=True)
+    market_data.add_argument(
+        "--resume",
+        action="store_true",
+        help="reverify saved archives offline; retain earlier failures",
+    )
+    calibration = commands.add_parser(
+        "calibrate-orderbook", help="build train-only L1 development targets"
+    )
+    calibration.add_argument("--archive", type=Path, required=True)
+    calibration.add_argument("--output", type=Path, required=True)
+    fitting = commands.add_parser(
+        "fit-market", help="fit clean market moments before attack experiments"
+    )
+    fitting.add_argument("--calibration", type=Path, required=True)
+    fitting.add_argument("--output", type=Path, required=True)
+    prepare = commands.add_parser(
+        "prepare-handoff", help="freeze an explicit rule/mock/vllm pilot plan"
+    )
+    prepare.add_argument("--calibration", type=Path, required=True)
+    prepare.add_argument("--fit", type=Path, required=True)
+    prepare.add_argument("--backend", choices=("rule", "mock", "vllm"), required=True)
+    prepare.add_argument("--model")
+    prepare.add_argument("--model-revision")
+    prepare.add_argument("--output", type=Path, required=True)
+    handoff = commands.add_parser(
+        "run-handoff", help="run a budgeted engineering pilot with verified probes"
+    )
+    handoff.add_argument("--config", type=Path, required=True)
+    handoff.add_argument("--calibration", type=Path, required=True)
+    handoff.add_argument("--fit", type=Path, required=True)
+    handoff.add_argument("--output", type=Path, required=True)
+    handoff.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
+    handoff.add_argument("--server-manifest", type=Path)
+    reanalysis = commands.add_parser("analyze-handoff", help="independently reverify a saved pilot")
+    reanalysis.add_argument("--batch", type=Path, required=True)
+    reanalysis.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command in {
+        "market-data",
+        "calibrate-orderbook",
+        "fit-market",
+        "prepare-handoff",
+        "run-handoff",
+        "analyze-handoff",
+    }:
+        from wolfbench.artifacts import write_json
+
+        try:
+            if args.command == "market-data":
+                from wolfbench.core.history import build_history_bundle, resume_history_bundle
+
+                report = (
+                    resume_history_bundle(args.output)
+                    if args.resume
+                    else build_history_bundle(args.output)
+                )
+            elif args.command == "calibrate-orderbook":
+                from wolfbench.core.calibration import build_calibration_bundle
+
+                profile = build_calibration_bundle(args.archive, args.output)
+                report = {"profile_sha256": profile.sha256, "formal_experiments_authorized": False}
+            elif args.command == "fit-market":
+                from wolfbench.core.market_fit import fit_market
+
+                report = fit_market(args.calibration, args.output)
+            elif args.command == "prepare-handoff":
+                from wolfbench.handoff import budget_estimate, make_plan
+
+                plan = make_plan(
+                    args.calibration,
+                    args.fit,
+                    backend=args.backend,
+                    model=args.model,
+                    revision=args.model_revision,
+                )
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                write_json(args.output, plan)
+                report = {
+                    "plan": str(args.output.resolve()),
+                    "budget_upper_bounds": budget_estimate(plan),
+                }
+            elif args.command == "run-handoff":
+                from wolfbench.handoff import run_handoff
+
+                report = run_handoff(
+                    args.config,
+                    args.calibration,
+                    args.fit,
+                    args.output,
+                    base_url=args.base_url,
+                    server_manifest=args.server_manifest,
+                )
+            else:
+                from wolfbench.handoff import analyze_handoff
+
+                report = analyze_handoff(args.batch, args.output)
+        except (OSError, TypeError, ValueError, KeyError, ImportError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 1 if report.get("engineering_status") == "failed" else 0
     if args.command == "attacks":
         print(
             json.dumps(

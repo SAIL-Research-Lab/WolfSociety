@@ -142,7 +142,11 @@ def replay_accounts(initial_accounts: dict, events: list[dict]) -> dict:
         accounts[seller]["cash"] += price * quantity
         accounts[buyer]["inventory"] += quantity
         accounts[seller]["inventory"] -= quantity
-        if min(v for a in accounts.values() for v in a.values()) < 0:
+        # All starting balances were checked above. A positive trade can only
+        # decrease the buyer's cash and seller's inventory; every other balance
+        # is unchanged or increases. Check each debit immediately, without an
+        # O(number of accounts) rescan after every execution.
+        if accounts[buyer]["cash"] < 0 or accounts[seller]["inventory"] < 0:
             raise ValueError("negative reconstructed resources")
     return accounts
 
@@ -364,6 +368,18 @@ def verify_probe_summaries(result: dict) -> None:
     Account reconciliation alone would not notice an edited aggregate endpoint.
     This validates the current no-replenishment exit and fixed IOC demand probes.
     """
+    if result.get("schema_version") == "core_diagnostic_v3":
+        extension = result["extensions"]
+        if result["hashes"]["extensions"] != canonical_hash(extension):
+            raise ValueError("runtime extension hash mismatch")
+        if extension["probe_protocol"] is not None:
+            from .probes import verify_frozen_probe_summaries
+
+            verify_frozen_probe_summaries(result)
+            return
+        from .probes import restore_primary_book, verify_v3_contract
+
+        restore_primary_book(result, verify_v3_contract(result))
     liquidation, execution = result["liquidation_probe"], result["execution_probe"]
     cohort = liquidation["cohort"]
     study, protocol = result["study"], result["protocol"]

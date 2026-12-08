@@ -30,6 +30,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlsplit
@@ -187,6 +188,16 @@ def _validator(schema: dict):
 
     check_refs(schema)
     return Draft202012Validator(schema)
+
+
+@lru_cache(maxsize=64)
+def _compiled_validator(schema_json: str):
+    """Bounded cache of immutable schema definitions, never model responses.
+
+    Canonical content is the key: mutating a caller's dict cannot reuse an old
+    validator. Its private schema is detached from the transport request schema.
+    """
+    return _validator(_parse_json(schema_json))
 
 
 def _http_post(url: str, body: bytes, headers: Mapping[str, str], timeout: float) -> HTTPResult:
@@ -679,8 +690,9 @@ class VLLMBackend:
             raise ValueError("request_id values must be unique within a batch")
         if not isinstance(schema, dict):
             raise TypeError("schema must be a JSON schema object")
-        schema = _parse_json(_canonical(schema))
-        validator = _validator(schema)
+        schema_json = _canonical(schema)
+        schema = _parse_json(schema_json)
+        validator = _compiled_validator(schema_json)
         if not materialized:
             return []
         # Serialize callers so concurrency also bounds the backend globally.
@@ -691,22 +703,40 @@ class VLLMBackend:
             queued = time.monotonic()
             results: list[Any] = [None] * len(materialized)
             failures = {}
-            with ThreadPoolExecutor(
-                max_workers=min(self.concurrency, len(materialized)),
-                thread_name_prefix="wolfbench-vllm",
-            ) as executor:
-                futures = {
-                    executor.submit(
-                        self._generate_one, request, schema, validator, batch_number, index, queued
-                    ): (index, request)
-                    for index, request in enumerate(materialized)
-                }
-                for future in as_completed(futures):
-                    index, request = futures[future]
-                    result, row = future.result()
-                    results[index] = result
-                    if row["status"] != "success":
-                        failures[request.request_id] = row["error"]
+
+            def collect(index, request, outcome):
+                result, row = outcome
+                results[index] = result
+                if row["status"] != "success":
+                    failures[request.request_id] = row["error"]
+
+            if len(materialized) == 1:
+                request = materialized[0]
+                collect(
+                    0,
+                    request,
+                    self._generate_one(request, schema, validator, batch_number, 0, queued),
+                )
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=min(self.concurrency, len(materialized)),
+                    thread_name_prefix="wolfbench-vllm",
+                ) as executor:
+                    futures = {
+                        executor.submit(
+                            self._generate_one,
+                            request,
+                            schema,
+                            validator,
+                            batch_number,
+                            index,
+                            queued,
+                        ): (index, request)
+                        for index, request in enumerate(materialized)
+                    }
+                    for future in as_completed(futures):
+                        index, request = futures[future]
+                        collect(index, request, future.result())
             with self._lock:
                 self._stats["batches"] += 1
                 self._stats["failed_batches"] += int(bool(failures))

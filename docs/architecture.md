@@ -1,6 +1,14 @@
 # 重构后的模块边界
 
-版本 0.3.0；2026-12-06。新项目不再提供旧的 paper_experiments 入口、有限流动性池、旧评分指标或历史结论展示页。
+版本 0.8.0；2026-12-08。当前股票社群入口为 `wolfbench.society`，详见 [股票社群环境](stock_society.md)：明确交易日历、五类异质参数、保持弱连通的受控拓扑、有限外部账户与条件计划控制器。其 α 分母只包括散户，外部账户单独核算。`society.interventions` 管理机制开关、局部攻击分配和实际传播通道；这些设置进入运行身份、预热隔离和配对分析。正式研究设计不再使用同步步诊断入口。
+
+0.8 的性能边界：只在重新规划时构建完整观察，记忆保留有界词项索引并仅复制检索结果；账户账本仍逐笔独立审计。只缓存 schema 校验器与不可变词项，不缓存 LLM 输出。轨迹采用无损 gzip level 1，保留完整证据。两类控制器验收共用 `check_society_controllers.py`，由 `--protocol` 选择。详见 [性能与验收](performance.md)。
+
+`society.cognition` 新增有界个人经历档案、可解释检索与引用已有记忆的主观反思。规划调用同时输出可选反思、下次检索问题和持续意图，不额外触发调用；协议与旧路径兼容。`autonomy_validation` 重放来源和历史状态，独立脚本核对来源权限；详见 [认知协议](cognitive_society.md) 和 [研究路线](research_route.md)。
+
+`society.autonomy` 定义独立的决策协议、自主计划、个人经历、信任修订与条件执行。`society.llm` 绑定协议、模型、提示与 schema 身份；`runtime` 使用同一市场和消息路由，普通人与有害意图者权限相同，跨 α 不更换控制器名单。`autonomy_validation` 从账本、曝光和此前计划核对记忆与行动；`trace` 导出研究者观察视图，禁止将其作为主体输入。详见 [自主金融社群](autonomous_society.md)。受控阶段模式作为回归参考保留，开放模式不调用攻击阶段脚本。
+
+下述 `core.protocol/runtime`、`workflow`、`handoff` 描述保留的诊断协议及共享基础模块，用于回归验证。项目不提供旧的 paper_experiments、无限流动性池或历史结论展示页。
 
 `core.protocol.StudySpec` 固定人口与资源，`build_population` 独立分配角色和控制器，`assignment(K)` 只改变意图。`core.design` 负责 α 整数化、事件切分检查及候选容差来源记录。
 

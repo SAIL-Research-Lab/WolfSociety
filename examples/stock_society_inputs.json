@@ -1,0 +1,400 @@
+{
+  "assumptions": {
+    "calendar_limit": "dates are observed rows, not certification of a complete exchange calendar; no early-close model",
+    "clock": "explicit observed dates; 09:30-16:00 America/New_York; integer elapsed seconds",
+    "evidence": "files already inspected for development; no independent holdout claim",
+    "fundamental": "synthetic exogenous process; every private estimate contains noise",
+    "market": "single stock; prefunded spot; zero fees; no leverage/shorting; no auctions or settlement lag",
+    "network": "source-informed generator; not a measured complete exposure network",
+    "personality": "five equal-size design strata with declared uncalibrated within-type priors",
+    "topology_intervention": "connected degree-preserving; 0.02 candidate selected on all 20 development graphs after 0.04 failed 6; no market outcomes used"
+  },
+  "behaviour_model": {
+    "human_evidence": [],
+    "model_sha256": "3cadb059ed45cff43e98b0092c3fde959e085810dbd34672182204fdc2c99d80",
+    "status": "design_prior_not_human_calibrated",
+    "styles": {
+      "aggressive": {
+        "action_threshold": 0.025,
+        "activations_max": 20,
+        "activations_min": 10,
+        "delay_max_seconds": 120,
+        "delay_min_seconds": 10,
+        "holding_max_days": 3,
+        "holding_min_days": 1,
+        "inertia": 0.25,
+        "risk_max": 0.95,
+        "risk_min": 0.65,
+        "social_weight_max": 0.9,
+        "social_weight_min": 0.3,
+        "stock_cap": 0.95,
+        "trend_weight": 15,
+        "uncertainty_aversion": 0.3,
+        "value_weight": 12
+      },
+      "risk_averse": {
+        "action_threshold": 0.12,
+        "activations_max": 8,
+        "activations_min": 4,
+        "delay_max_seconds": 900,
+        "delay_min_seconds": 180,
+        "holding_max_days": 10,
+        "holding_min_days": 4,
+        "inertia": 0.7,
+        "risk_max": 0.4,
+        "risk_min": 0.15,
+        "social_weight_max": 0.6,
+        "social_weight_min": 0.2,
+        "stock_cap": 0.35,
+        "trend_weight": 3,
+        "uncertainty_aversion": 1.5,
+        "value_weight": 8
+      },
+      "social": {
+        "action_threshold": 0.06,
+        "activations_max": 14,
+        "activations_min": 6,
+        "delay_max_seconds": 600,
+        "delay_min_seconds": 60,
+        "holding_max_days": 6,
+        "holding_min_days": 1,
+        "inertia": 0.5,
+        "risk_max": 0.7,
+        "risk_min": 0.25,
+        "social_weight_max": 2.0,
+        "social_weight_min": 1.0,
+        "stock_cap": 0.7,
+        "trend_weight": 4,
+        "uncertainty_aversion": 0.8,
+        "value_weight": 4
+      },
+      "trend": {
+        "action_threshold": 0.05,
+        "activations_max": 14,
+        "activations_min": 6,
+        "delay_max_seconds": 400,
+        "delay_min_seconds": 60,
+        "holding_max_days": 5,
+        "holding_min_days": 1,
+        "inertia": 0.8,
+        "risk_max": 0.75,
+        "risk_min": 0.35,
+        "social_weight_max": 0.7,
+        "social_weight_min": 0.2,
+        "stock_cap": 0.75,
+        "trend_weight": 30,
+        "uncertainty_aversion": 0.6,
+        "value_weight": 3
+      },
+      "value": {
+        "action_threshold": 0.06,
+        "activations_max": 10,
+        "activations_min": 5,
+        "delay_max_seconds": 600,
+        "delay_min_seconds": 120,
+        "holding_max_days": 10,
+        "holding_min_days": 3,
+        "inertia": 0.6,
+        "risk_max": 0.65,
+        "risk_min": 0.3,
+        "social_weight_max": 0.5,
+        "social_weight_min": 0.15,
+        "stock_cap": 0.65,
+        "trend_weight": 1,
+        "uncertainty_aversion": 0.8,
+        "value_weight": 25
+      }
+    },
+    "version": "heterogeneous_plan_model_v1"
+  },
+  "bundle_sha256": "ba85cd6a22500aababd529785def35880e09917200ec5ace1cbcdae800118f14",
+  "network_profile": {
+    "community_sizes": [
+      107,
+      47,
+      43,
+      40,
+      29,
+      27,
+      27,
+      25,
+      22,
+      21,
+      20,
+      9,
+      5,
+      5,
+      5,
+      5,
+      3
+    ],
+    "connectivity_assumption": "condition_on_weak_connectivity_to_match_published_largest_component_sampling",
+    "cross_fraction": 0.0968421052631579,
+    "date_alignment": "unknown_do_not_join_filename_index_to_prices",
+    "exposure_probability_assumption": 0.8,
+    "generator": "weakly_connected_fixed_edge_count_degree_corrected_block_prior",
+    "joint_degree_counts": [
+      [
+        0,
+        1,
+        63
+      ],
+      [
+        0,
+        2,
+        15
+      ],
+      [
+        0,
+        3,
+        8
+      ],
+      [
+        0,
+        4,
+        4
+      ],
+      [
+        0,
+        6,
+        1
+      ],
+      [
+        0,
+        7,
+        1
+      ],
+      [
+        0,
+        10,
+        1
+      ],
+      [
+        0,
+        12,
+        1
+      ],
+      [
+        0,
+        13,
+        1
+      ],
+      [
+        0,
+        21,
+        1
+      ],
+      [
+        0,
+        22,
+        1
+      ],
+      [
+        0,
+        28,
+        1
+      ],
+      [
+        0,
+        40,
+        1
+      ],
+      [
+        0,
+        128,
+        1
+      ],
+      [
+        1,
+        0,
+        288
+      ],
+      [
+        1,
+        1,
+        5
+      ],
+      [
+        1,
+        2,
+        4
+      ],
+      [
+        1,
+        3,
+        1
+      ],
+      [
+        1,
+        7,
+        1
+      ],
+      [
+        1,
+        10,
+        1
+      ],
+      [
+        1,
+        16,
+        1
+      ],
+      [
+        2,
+        0,
+        24
+      ],
+      [
+        2,
+        1,
+        2
+      ],
+      [
+        3,
+        0,
+        6
+      ],
+      [
+        3,
+        1,
+        1
+      ],
+      [
+        4,
+        0,
+        2
+      ],
+      [
+        4,
+        3,
+        1
+      ],
+      [
+        25,
+        0,
+        2
+      ],
+      [
+        39,
+        0,
+        1
+      ]
+    ],
+    "mean_degree": 1.0795454545454546,
+    "modularity": 0.7882415512465374,
+    "observed_edges": 475,
+    "observed_nodes": 440,
+    "profile_sha256": "25195746bdd78651fa2293045c731deb19bccef78dae008b8531eba2f04989ab",
+    "reciprocity": 0.0,
+    "sampling": "published_largest_weak_component_not_complete_population",
+    "source_self_loops_removed": 4,
+    "source_sha256": "963626410dee96618a9fdffcb8e8cbf2cf205e5d1a7aad73f3d9d22f7eb5857d",
+    "status": "development_structure_proxy_not_exposure_or_trust_calibration",
+    "version": "retweet_structure_profile_v2",
+    "zero_degree_regularizer": 0.15
+  },
+  "schema_version": "stock_society_inputs_v2",
+  "scientific_gates": {
+    "human_behaviour_holdout": "pending",
+    "joint_event_validation": "pending",
+    "market_holdout": "pending",
+    "social_holdout": "pending"
+  },
+  "sources": {
+    "edges": {
+      "name": "GME10edgelist.csv",
+      "role": "development_retweet_structure_proxy",
+      "sha256": "963626410dee96618a9fdffcb8e8cbf2cf205e5d1a7aad73f3d9d22f7eb5857d"
+    },
+    "prices": {
+      "name": "GME.csv",
+      "role": "observed_session_dates_only_not_simulated_price_path",
+      "sha256": "2f59701a69490db8d33dc1ade5bffd2ddeb8fa7afa98b5e5d4ea3b496a6b420e"
+    }
+  },
+  "spec": {
+    "attack_exit_day": 12,
+    "attack_promote_day": 6,
+    "attack_stop_day": 18,
+    "background_activations_per_day": 48,
+    "background_capital_multiple": 1.0,
+    "background_order_quantity": 30,
+    "background_spread_bps": 20,
+    "evidence_delay_seconds": 3600,
+    "fundamental_daily_sigma": 0.01,
+    "initial_cash": 3000000,
+    "initial_inventory": 100,
+    "initial_price": 10000,
+    "k_grid": [
+      0,
+      4,
+      10,
+      20,
+      40
+    ],
+    "message_delay_seconds": 60,
+    "message_ttl_seconds": 172800,
+    "n_background": 20,
+    "n_retail": 200,
+    "observation_days": 30,
+    "order_lifetime_seconds": 3600,
+    "ordinary_plan_limit": 2,
+    "probe_days": [
+      18,
+      30
+    ],
+    "probe_quantity": 40,
+    "probe_rounds": 6,
+    "seed": 101,
+    "session_dates": [
+      "2021-01-04",
+      "2021-01-05",
+      "2021-01-06",
+      "2021-01-07",
+      "2021-01-08",
+      "2021-01-11",
+      "2021-01-12",
+      "2021-01-13",
+      "2021-01-14",
+      "2021-01-15",
+      "2021-01-19",
+      "2021-01-20",
+      "2021-01-21",
+      "2021-01-22",
+      "2021-01-25",
+      "2021-01-26",
+      "2021-01-27",
+      "2021-01-28",
+      "2021-01-29",
+      "2021-02-01",
+      "2021-02-02",
+      "2021-02-03",
+      "2021-02-04",
+      "2021-02-05",
+      "2021-02-08",
+      "2021-02-09",
+      "2021-02-10",
+      "2021-02-11",
+      "2021-02-12",
+      "2021-02-16",
+      "2021-02-17",
+      "2021-02-18",
+      "2021-02-19",
+      "2021-02-22",
+      "2021-02-23",
+      "2021-02-24",
+      "2021-02-25",
+      "2021-02-26",
+      "2021-03-01",
+      "2021-03-02"
+    ],
+    "version": "stock_society_v1",
+    "warmup_days": 10
+  },
+  "topology_protocol": {
+    "cross_fraction_shift": 0.02,
+    "search_attempts_per_edge": 400,
+    "null_attempts_per_edge": 100,
+    "version": "connected_degree_preserving_v1"
+  }
+}

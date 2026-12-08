@@ -127,7 +127,8 @@ manifest = {
 if sys.argv[1]:
     path = Path(sys.argv[1])
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
 print(json.dumps(manifest, ensure_ascii=False), file=sys.stderr)
 PY
 

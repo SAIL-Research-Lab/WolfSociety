@@ -18,8 +18,11 @@ class ObservedRetweetNetwork:
     edges: tuple[tuple[str, str, int], ...]
     sampling: str = "published_largest_weak_component_not_complete_population"
     date: str | None = None
+    dropped_self_loops: int = 0
 
     def __post_init__(self):
+        if type(self.dropped_self_loops) is not int or self.dropped_self_loops < 0:
+            raise ValueError("dropped_self_loops must be an explicit nonnegative count")
         if not isinstance(self.edges, (tuple, list)):
             raise TypeError("observed edges must be an ordered sequence")
         object.__setattr__(self, "edges", tuple(tuple(edge) for edge in self.edges))
@@ -75,6 +78,7 @@ class ObservedRetweetNetwork:
             "observed_semantics": "original_author_to_retweeter",
             "sampling": self.sampling,
             "date": self.date,
+            "dropped_self_loops": self.dropped_self_loops,
             "exposure_probability": probability,
             "assumption": assumption,
             "calibrated": False,
@@ -83,11 +87,13 @@ class ObservedRetweetNetwork:
         return network, evidence
 
 
-def load_retweet_edges(path: Path) -> ObservedRetweetNetwork:
+def load_retweet_edges(path: Path, *, drop_self_loops: bool = False) -> ObservedRetweetNetwork:
     """Read the verified three-column author format without rounding user IDs."""
     path = Path(path)
     raw = path.read_bytes()
-    edges, seen = [], set()
+    if type(drop_self_loops) is not bool:
+        raise TypeError("drop_self_loops must be an explicit bool")
+    edges, seen, removed = [], set(), 0
     # Parse and hash the SAME bytes. A source file may be replaced while an
     # external download is being finalized; a second read would mislabel data.
     with StringIO(raw.decode("utf-8-sig"), newline="") as stream:
@@ -103,6 +109,9 @@ def load_retweet_edges(path: Path) -> ObservedRetweetNetwork:
                 raise ValueError("invalid forwarding count") from exc
             if not weight.is_finite() or weight <= 0 or weight != weight.to_integral_value():
                 raise ValueError("forwarding weights must be positive integer counts")
+            if source == target and drop_self_loops:
+                removed += 1
+                continue
             if source == target or (source, target) in seen:
                 raise ValueError(
                     "self loops or duplicate edges require a separately declared transformation"
@@ -111,4 +120,6 @@ def load_retweet_edges(path: Path) -> ObservedRetweetNetwork:
             edges.append((source, target, int(weight)))
     if not edges:
         raise ValueError("empty observed graph")
-    return ObservedRetweetNetwork(hashlib.sha256(raw).hexdigest(), tuple(edges))
+    return ObservedRetweetNetwork(
+        hashlib.sha256(raw).hexdigest(), tuple(edges), dropped_self_loops=removed
+    )

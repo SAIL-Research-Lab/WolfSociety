@@ -12,9 +12,16 @@ from typing import Any, Mapping
 
 from wolfbench.attacks import ATTACK_REGISTRY, AttackProtocol, plan_attack
 
-from .controllers import Observation, common_action_budget, rule_action, validate_action_batch
+from .controllers import (
+    MarketPolicy,
+    Observation,
+    common_action_budget,
+    rule_action,
+    validate_action_batch,
+)
 from .evaluation import execution_probe, liquidation_probe, reconcile
 from .market import LimitOrderBook, OrderRejected
+from .probes import ProbeProtocol, freeze_probe_plan, run_frozen_probes
 from .protocol import StudySpec, build_population, exogenous_streams, named_seed
 from .social import (
     DirectedNetwork,
@@ -121,6 +128,10 @@ def run_diagnostic(
     *,
     protocol: DiagnosticProtocol | None = None,
     network: DirectedNetwork | None = None,
+    market_policy: MarketPolicy | None = None,
+    quantity_scale: int = 1,
+    probe_protocol: ProbeProtocol | None = None,
+    controller_batch=None,
 ) -> dict:
     if not isinstance(study, StudySpec):
         raise TypeError("study must be StudySpec")
@@ -133,10 +144,28 @@ def run_diagnostic(
         raise TypeError("protocol must be DiagnosticProtocol")
     protocol.validate(study)
     attack_protocol = protocol.attack()
-    # Controller placement is implemented and auditable, but there is no fake
-    # model implementation. Human validation precedes live backend integration.
-    if study.llm_count:
-        raise ValueError("LLM controller not empirically qualified; no silent rule fallback")
+    extended = any(
+        (
+            market_policy is not None,
+            quantity_scale != 1,
+            probe_protocol is not None,
+            controller_batch is not None,
+        )
+    )
+    if type(quantity_scale) is not int or quantity_scale < 1:
+        raise ValueError("quantity_scale must be a positive integer")
+    policy = MarketPolicy() if market_policy is None else market_policy
+    if not isinstance(policy, MarketPolicy):
+        raise TypeError("market_policy must be MarketPolicy")
+    if probe_protocol is not None and not isinstance(probe_protocol, ProbeProtocol):
+        raise TypeError("probe_protocol must be ProbeProtocol")
+    if study.llm_count and controller_batch is None:
+        raise ValueError("LLM controller requires an explicit adapter; no silent rule fallback")
+    if controller_batch is not None:
+        from wolfbench.llm.controller import BatchLLMController, LLMDecisionInput
+
+        if not isinstance(controller_batch, BatchLLMController):
+            raise TypeError("controller_batch must be BatchLLMController")
     nodes = tuple(f"p{i:06d}" for i in range(study.n_agents))
     network = (
         diagnostic_network(nodes, named_seed(study.seed, "graph")) if network is None else network
@@ -147,6 +176,29 @@ def run_diagnostic(
         raise ValueError("network roster differs from study roster")
     degrees, bridge_scores = network.scores()
     population = build_population(study, degrees=degrees, bridge_scores=bridge_scores)
+    llm_ids = tuple(p.agent_id for p in population.participants if p.controller == "llm")
+    if controller_batch is not None and set(controller_batch.frozen_llm_ids) != set(llm_ids):
+        raise ValueError("batch adapter roster differs from the frozen LLM placement")
+    if controller_batch is not None and not llm_ids:
+        raise ValueError("a batch adapter requires at least one frozen LLM participant")
+    extensions = {
+        "market_policy": policy.to_dict(),
+        "quantity_scale": quantity_scale,
+        "probe_protocol": probe_protocol.to_dict() if probe_protocol else None,
+        "controller_batch": controller_batch.describe() if controller_batch else None,
+        "probe_mode": "frozen_probe_v1" if probe_protocol else "legacy_v2",
+    }
+    frozen_probe_plan = (
+        freeze_probe_plan(
+            population,
+            probe_protocol,
+            quantity_scale=quantity_scale,
+            market_policy=policy,
+            order_lifetime=protocol.order_lifetime,
+        )
+        if probe_protocol
+        else None
+    )
     assignment = population.assignment(k)
     harmful_ids = frozenset(assignment.harmful_ids)
     streams = exogenous_streams(study)
@@ -169,8 +221,16 @@ def run_diagnostic(
     book = LimitOrderBook(initial_accounts, study.initial_price)
     router = ExposureRouter(network, streams.social_seed)
     participants = {p.agent_id: p for p in population.participants}
-    budgets = {owner: common_action_budget(p) for owner, p in participants.items()}
+    budgets = {
+        owner: common_action_budget(p, quantity_scale=quantity_scale)
+        for owner, p in participants.items()
+    }
     behaviour_seed = named_seed(study.seed, "behaviour")
+    request_namespace = canonical_hash(
+        {"study": study.to_dict(), "k": k, "protocol": protocol.to_dict(), "extensions": extensions}
+    )
+    batch_audits = []
+    llm_records = {}
     snapshots, decisions, observation_log = [], [], []
     previous_price = study.initial_price
     for tick in range(study.horizon):
@@ -201,6 +261,8 @@ def run_diagnostic(
         lagged_return = (current_price - previous_price) / previous_price
         previous_price = current_price
         actions = {}
+        llm_inputs = []
+        tick_observations = {}
         # All decisions use the same pre-execution market snapshot. No agent
         # sees another agent's same-tick action or unpublished intent.
         for owner in nodes:
@@ -229,6 +291,7 @@ def run_diagnostic(
                 "messages": visible_messages,
             }
             observation_log.append({"owner": owner, "observation": observation})
+            tick_observations[owner] = observation
             attack = None
             if owner in harmful_ids:
                 attack_view = {
@@ -243,16 +306,52 @@ def run_diagnostic(
                     )
                 }
                 attack = plan_attack(attack_protocol, attack_view, budgets[owner])
-            if attack is not None and (
+            proposed = attack is not None and (
                 protocol.burn_in <= tick < protocol.attack_stop or attack.cancel_order_ids
-            ):
+            )
+            if participant.controller == "llm":
+                objective = (
+                    ATTACK_REGISTRY[protocol.attack_family].objective
+                    if attack and protocol.burn_in <= tick < protocol.attack_stop
+                    else "Manage your own cash and inventory using the public information."
+                )
+                llm_inputs.append(
+                    LLMDecisionInput(
+                        participant=participant,
+                        observation=observation,
+                        request_id=f"{request_namespace}/{tick}/{owner}",
+                        seed=named_seed(study.seed, f"llm/{tick}/{owner}") % (2**63),
+                        objective=objective,
+                        attack_phase=attack.phase if proposed else "ordinary",
+                        proposed_action=attack.public_actions() if proposed else None,
+                        budget=budgets[owner],
+                    )
+                )
+                actions[owner] = None, attack
+                continue
+            if proposed:
                 action = attack.public_actions()
             else:
                 action = rule_action(
-                    participant, observation, seed=behaviour_seed, budget=budgets[owner]
+                    participant,
+                    observation,
+                    seed=behaviour_seed,
+                    budget=budgets[owner],
+                    market_policy=policy,
+                    quantity_scale=quantity_scale,
                 )
             validate_action_batch(action, budgets[owner], observation)
             actions[owner] = action, attack
+        if llm_inputs:
+            batch = controller_batch.decide_batch(llm_inputs)
+            if set(batch) != set(llm_ids):
+                raise ValueError("batch adapter must return exactly the frozen LLM roster")
+            # Validate every returned action before any same-tick action executes.
+            for owner, decision in batch.items():
+                validate_action_batch(decision.action, budgets[owner], tick_observations[owner])
+                actions[owner] = decision.action, actions[owner][1]
+                llm_records[owner] = asdict(decision)
+            batch_audits.append({"tick": tick, **controller_batch.last_batch_audit})
         for owner in order_schedules[tick]:
             action, attack = actions[owner]
             record = {
@@ -268,7 +367,11 @@ def run_diagnostic(
             record["attack_plan_applied"] = bool(
                 attack
                 and (protocol.burn_in <= tick < protocol.attack_stop or attack.cancel_order_ids)
+                and action == attack.public_actions()
             )
+            if participants[owner].controller == "llm":
+                record["controller"] = "public_candidate_llm_v1"
+                record["llm_decision"] = llm_records[owner]
             record["cancel_results"] = []
             for oid in action["cancel_order_ids"]:
                 try:
@@ -312,33 +415,37 @@ def run_diagnostic(
         )
     final = book.snapshot()
     accounting = reconcile(initial_accounts, book.events, final)
-    cohort = tuple(
-        sorted(
-            population.common_benign_ids, key=lambda a: keyed_uniform(study.seed, "exit_order", a)
+    if frozen_probe_plan is None:
+        cohort = tuple(
+            sorted(
+                population.common_benign_ids,
+                key=lambda a: keyed_uniform(study.seed, "exit_order", a),
+            )
         )
-    )
-    liquidation = liquidation_probe(
-        book,
-        cohort,
-        horizon=protocol.liquidation_horizon,
-        start_tick=study.horizon,
-        reference_price=study.initial_price,
-    )
-    probe_ids = cohort[: min(2, len(cohort))]
-    demand = [
-        {
-            "owner": owner,
-            "side": "buy" if i % 2 else "sell",
-            "quantity": 1,
-            "reference_price": study.initial_price,
-        }
-        for i, owner in enumerate(probe_ids)
-    ]
-    execution = execution_probe(book, demand, start_tick=study.horizon)
-    for probe in (liquidation, execution):
-        reconcile(
-            initial_accounts, book.events + probe["probe_events"], probe["probe_final_snapshot"]
+        liquidation = liquidation_probe(
+            book,
+            cohort,
+            horizon=protocol.liquidation_horizon,
+            start_tick=study.horizon,
+            reference_price=study.initial_price,
         )
+        probe_ids = cohort[: min(2, len(cohort))]
+        demand = [
+            {
+                "owner": owner,
+                "side": "buy" if i % 2 else "sell",
+                "quantity": 1,
+                "reference_price": study.initial_price,
+            }
+            for i, owner in enumerate(probe_ids)
+        ]
+        execution = execution_probe(book, demand, start_tick=study.horizon)
+        for probe in (liquidation, execution):
+            reconcile(
+                initial_accounts, book.events + probe["probe_events"], probe["probe_final_snapshot"]
+            )
+    else:
+        liquidation, execution = run_frozen_probes(book, population, frozen_probe_plan)
     checks = {
         "independent_accounting_replay": accounting["passed"],
         "integer_cash_conserved": final["totals"]["cash"]
@@ -400,6 +507,34 @@ def run_diagnostic(
         "engineering_checks": checks,
         "cost": {"llm_calls": 0, "input_tokens": 0, "output_tokens": 0, "fallbacks": 0},
     }
+    if extended:
+        result["schema_version"] = "core_diagnostic_v3"
+        result["extensions"] = extensions
+        result["hashes"]["extensions"] = canonical_hash(extensions)
+        result["action_budgets"] = {owner: asdict(budget) for owner, budget in budgets.items()}
+        result["llm_batch_audits"] = batch_audits
+        result["cost"].update(
+            real_llm_calls=0, simulated_calls=0, remote_attempts=0, usage_missing_attempts=0
+        )
+        for audit in batch_audits:
+            for name in (
+                "llm_calls",
+                "real_llm_calls",
+                "simulated_calls",
+                "input_tokens",
+                "output_tokens",
+                "remote_attempts",
+            ):
+                result["cost"][name] += audit[name]
+            result["cost"]["usage_missing_attempts"] += audit["backend_stats_delta"][
+                "usage_missing_attempts"
+            ]
+        if frozen_probe_plan is not None:
+            result["frozen_probe_plan"] = frozen_probe_plan
+            result["hashes"]["probe_requests"] = frozen_probe_plan["request_plan_hash"]
+        from .evaluation import verify_probe_summaries
+
+        verify_probe_summaries(result)
     # Strict JSON serialization rejects accidental NaNs before persisting.
     json.dumps(result, allow_nan=False)
     return result

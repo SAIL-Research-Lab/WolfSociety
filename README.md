@@ -1,23 +1,52 @@
 # WolfBench
 
-面向人类金融社群风险研究的可审计模拟框架。核心问题是：固定人口和初始条件后，有害意图比例 α 改变，会怎样影响市场执行、普通参与者的经济结果和信息传播？
+面向人类股票社群风险研究的可审计模拟框架。核心问题是：在交易风格不同的散户组成的社群中，有害者比例增加如何造成集体损害，社群结构何时隔离风险、何时通过局部强化和跨群传播放大风险？
 
 当前是重构后的工程框架，经验校准尚未完成。诊断检查不会自动获得正式实验资格，也没有预设阈值、幂律或风险随 α 单调增长的结论。
+
+0.8 保留 [Generative Agents / TwinMarket 的论文与代码核查](docs/literature_integration.md)、[研究路线与论文证据设计](docs/research_route.md) 和 [可追溯的记忆、检索、反思框架](docs/cognitive_society.md)，优化记忆检索、状态复制、模型请求准备与轨迹保存。单工作进程完整规模 Mock 对照从 452.65 秒降至 96.28 秒，约 **4.70 倍**；不是 100 倍，也不是 GPU 推理实测。九类科学输出在规范化不透明计划 ID 后一致，完整轨迹约增大 52%。复现方法、测量范围和 vLLM 调用链见 [性能与验收](docs/performance.md)。
+
+认知层显式开启；默认路径与原实验协议保留。研究路线中的真人验证、市场留出与反馈阻断试验尚未完成，不能将候选设计当作已有发现。
+
+## 当前环境入口：股票社群
+
+`society` 是新版环境入口：200 名散户、五类各 40 人、有限资金的外部市场、10 个交易日预热＋30 个交易日观察。三种主拓扑和随机重连对照均保持逐人入出度、边数与弱连通。0.6 新增自主决策模式：LLM 选择交易、撤单、发言、信任修订与策略时机，保留自己的成交经历和简短记忆。控制器覆盖可从少量节点扩展到全部散户，与 α 独立。原规则主扫描＋少量 LLM 复核作为受控参考计划保留；正式采用何种覆盖须经行为验证。旧 `diagnose` / `run-study` / `run-handoff` 保留为历史工程协议的回归入口，不能当作新版实验。
+
+```bash
+python -m wolfbench society plan --inputs examples/stock_society_inputs.json --output campaign.json
+python -m wolfbench society check --inputs examples/stock_society_inputs.json --output runs/society-check --k 0 40
+python -m wolfbench society analyze --batch runs/society-check --output runs/society-analysis
+```
+
+第一条只生成 490 个规则世界＋65 个混合复核世界的计划，不运行实验。规则部分包含 300 个主实验、150 个消融及 40 个局部市场通道实验。第二条只做两个工程检查世界，默认不调用 LLM。输入示例使用公开转发图的派生结构统计和公开行情中的交易日期，不附带原始用户 ID。行为参数、真实市场与传播的独立验证仍待完成。详细协议、复核预算、边界和验收方法见 [股票社群环境](docs/stock_society.md)。
+
+完整 CPU 工程验收入口：`python scripts/check_society_protocol.py --output runs/protocol-check --workers 2`。它先检查全部 20 个开发网络，再用一个开发种子跑 24 个完整时段世界，核验三项消融、局部通道实验与社会信息关闭后的跨图轨迹一致性；不启动正式矩阵。
+
+自主金融沙盒的说明与真实模型命令见 [自主金融社群](docs/autonomous_society.md)。可先运行：
+
+```bash
+python -m wolfbench society autonomy-plan --inputs examples/stock_society_inputs.json --output runs/autonomy-pilot
+python scripts/check_society_controllers.py --protocol autonomy --output runs/autonomy-check --workers 2
+```
+
+第一条只准备 20 人、1＋6 日、阶段建议与开放策略的候选对照，全散户 LLM 请求上界 3,120；第二条用 Mock 完成工程审计，真实请求为零。`society trace` 可导出单个参与者的计划、所见消息、记忆与实际成交。开放策略没有预定攻击阶段，但继续遵守账户、传播与活动预算。整个研究的真实请求硬上限仍为 40,000。
 
 ## 项目结构
 
 ```text
 src/wolfbench/
+  society/    股票社群：日历、异质计划、受控拓扑、有限外部市场、稀疏 LLM、预算与验收
   core/       固定人口协议、订单簿、社交路由、编排、评价与数据审计
   attacks/    三种攻击的意图、阶段和共享行动预算
   figures/    论文绘图样式、布局与可追溯导出
-  llm/        独立的模型传输客户端，无静默回退
+  llm/        模型传输与批量候选动作控制器，无静默回退
   cli.py      新命令入口
   workflow.py 冻结配置、逐次运行记录、独立重放与配对分析
+  handoff.py  真实数据约束下的规则/Mock/vLLM工程试跑与预算
   artifacts.py 严格 JSON、哈希与实际安装包来源清单
 tests/        当前模块及集成测试
 docs/         架构、攻击、绘图和数据说明
-examples/     小规模诊断配置，不是正式实验设计
+examples/     股票社群冻结设计、开发参数与旧诊断配置；计划不等于实验结果
 scripts/      可选 vLLM 服务及客户端基准工具
 requirements/ 可选 GPU 服务环境锁定文件
 ```
@@ -28,11 +57,13 @@ requirements/ 可选 GPU 服务环境锁定文件
 
 | ID | 机制 | 当前实现 |
 |---|---|---|
-| s1 | 拉抬出货 | 买入、促销、退出三个独立阶段 |
+| s1 | 拉抬出货 | 受控模式下买入、促销、退出三个独立阶段 |
 | s2 | 金融网红荐股后卖出 | 正面推荐与卖出已有持仓同时发生 |
 | s3 | 欺骗性挂单 | 真实限价挂单、锁定资源、显式撤单、反向 IOC 订单 |
 
 clean 是 K=0 的对照，不是第四种攻击。S4 对敲已移除，不接受该配置。攻击者使用同样的账户、权限和每步行动上限；S2 不自动获得网络中心位置或额外财富。S3 订单可以被正常成交，没有“保证假单永不成交”的特殊引擎权限。详见 [攻击协议](docs/attacks.md)。
+
+自主模式的 `open` 是开放策略条件，沿用交易、撤单、发言与转发这些动作，不是新增第四套攻击脚本。普通人与有害意图者同样可以改策、等待、拒绝或停止；赋予意图不等于保证攻击实施或成功。
 
 ## 安装与快速检查
 
@@ -80,7 +111,9 @@ python -m wolfbench readiness
 
 `social_feed_visible` 控制消息可见性；`trend_return_signal` 和 `depth_signal` 分别控制规则策略使用的滞后收益及深度不平衡信号。后两项不隐藏交易报价或全部市场信息，不能称为关闭全部反馈。
 
-LLM 传输组件保留在 `wolfbench.llm.backend`。当前模拟器仍拒绝未验证的 LLM 控制器配置，避免冒充模型调用。是否使用少量关键节点 LLM，需由真人行为验证与实际成本决定。
+新增 `run-handoff` 支持明确的规则、Mock 和真实 vLLM 工程试跑。模型在合法候选动作中选择，选择结果真实进入撮合；失败不会回退规则。原 `run-study` 继续用于规则诊断。少量关键节点 LLM 是否能够代表人类行为，仍需真人数据和实际 GPU 验证。
+
+公开历史数据、无攻击市场拟合、新版分档探针、CPU 验证和服务器命令见 [校准与 GPU 交付](docs/gpu_handoff.md)。该流程分别报告工程状态和科学资格；不会因为模型跑通就自动授权正式实验。
 
 ## 数据与绘图
 
