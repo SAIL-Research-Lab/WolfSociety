@@ -49,7 +49,7 @@
 
 ```bash
 python -m wolfbench society trace \
-  --world runs/autonomy-open/某个分组/k4.json.gz \
+  --world runs/autonomy-open/某个分组/k4.json.zst \
   --participant p000000 --output runs/participant-trace.json
 ```
 

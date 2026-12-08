@@ -15,6 +15,27 @@ from .population import build_retail, population_hash
 from .spec import STYLES, SocietySpec
 from .topology import TopologyProtocol, structural_report
 
+_PRIVATE_FIELDS = frozenset(
+    ("harmful_ids", "alpha", "true_value", "private_fundamental", "assigned_harmful", "llm_ids")
+)
+
+
+def _contains_private_fields(value):
+    """Inspect every nested container without recursing into scalar leaves."""
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            if _PRIVATE_FIELDS.intersection(node):
+                return True
+            children = node.values()
+        elif isinstance(node, list):
+            children = node
+        else:
+            continue
+        pending.extend(v for v in children if isinstance(v, (dict, list)))
+    return False
+
 
 def _verify_daily(result, spec, traders):
     accounts = {a: dict(v) for a, v in result["initial_accounts"].items()}
@@ -291,23 +312,7 @@ def verify_result(result):
             raise ValueError("future/same-time message in plan")
         if record["plan"]["target_fraction"] > traders[a].profile.max_stock_fraction + 1e-12:
             raise ValueError("plan exceeded frozen risk permission")
-        forbidden = (
-            "harmful_ids",
-            "alpha",
-            "true_value",
-            "private_fundamental",
-            "assigned_harmful",
-            "llm_ids",
-        )
-
-        def private(value):
-            if isinstance(value, dict):
-                return any(k in forbidden or private(v) for k, v in value.items())
-            if isinstance(value, list):
-                return any(private(v) for v in value)
-            return False
-
-        if private(obs):
+        if _contains_private_fields(obs):
             raise ValueError("hidden experimental labels in observation")
     for record in result["decisions"]:
         owner, action = record["owner"], record["action"]

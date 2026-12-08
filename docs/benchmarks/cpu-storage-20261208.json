@@ -1,0 +1,552 @@
+{
+  "date": "2026-12-08",
+  "version": "0.9.0",
+  "baseline_commit": "10c376eeff2397c41a3bf7cfdca386c6493d0148",
+  "scope": "CPU/Mock engineering benchmark; no real model calls or formal scientific experiment",
+  "replicates_per_version": 2,
+  "workload": {
+    "retail": 200,
+    "external_accounts": 20,
+    "warmup_days": 10,
+    "observation_days": 30,
+    "seed": 101,
+    "topology": "baseline",
+    "k": [
+      0,
+      40
+    ],
+    "mock_llm_nodes": 6,
+    "daily_plan_cap": 2,
+    "strategy": "open",
+    "cognition": "ranked_with_reflection",
+    "workers": 1
+  },
+  "summary": {
+    "before_mean_seconds": 94.09373597853119,
+    "after_mean_seconds": 72.87899966654368,
+    "speedup_over_previous": 1.2910953279964748,
+    "elapsed_reduction_fraction": 0.2254638535856197,
+    "before_trajectory_bytes": 78947683,
+    "after_trajectory_bytes": 33414037,
+    "before_peak_rss_bytes": 2126659584,
+    "after_peak_rss_bytes": [
+      1475526656,
+      1538523136
+    ],
+    "source_sha256": "9e25b7f7246423668bd08fb281e1ac16e0484b378840c4279eccc2695924b9cc",
+    "all_nine_scientific_digests_equal": true,
+    "trajectory_reduction_fraction": 0.5767572178147394,
+    "historical_070_speedup": 6.211039509956751,
+    "historical_070_single_run_seconds": 452.65434637502767
+  },
+  "runs": {
+    "before-full": {
+      "formal_experiment": false,
+      "full": true,
+      "input_bundle_sha256": "ba85cd6a22500aababd529785def35880e09917200ec5ace1cbcdae800118f14",
+      "profiled": false,
+      "real_llm_requests": 0,
+      "runtime_environment": {
+        "packages": {
+          "jsonschema": "4.26.0",
+          "networkx": "3.6.1",
+          "numpy": "2.4.6",
+          "pandas": "3.0.3"
+        },
+        "platform": "macOS-15.6-arm64-arm-64bit",
+        "python": "3.11.10"
+      },
+      "shared_warmup_cost": {
+        "input_tokens": 0,
+        "logical_requests": 120,
+        "output_tokens": 0,
+        "real_requests": 0,
+        "remote_attempts": 0,
+        "simulated_requests": 120
+      },
+      "source_sha256": "d3a0a8a7dda1780b4a83b41aed3f5d01fcaf555e4222ecb05affc3edd9e476e8",
+      "wall_seconds": 99.18914654105902,
+      "worlds": [
+        {
+          "compressed_bytes": 39387830,
+          "cost": {
+            "input_tokens": 0,
+            "logical_requests": 354,
+            "output_tokens": 0,
+            "real_requests": 0,
+            "remote_attempts": 0,
+            "simulated_requests": 354
+          },
+          "digests": {
+            "belief_observations": "bb1be0bb168221e2e4dc923d8e38974fa6a8be3d4404785f7c45d014b1f31141",
+            "daily": "39db68c9bdeac1b1a2c7e31f5ff1f1feff0e983906b8893219164962782de90f",
+            "decisions": "799be97fea3f59594f9267082cc0bfbdf8e148c3536a22fba61462ed61023574",
+            "final_snapshot": "63ece8e1b373db0c6c928a715bc9ca24474fb7608b69c3045eb4a0bbf8f65275",
+            "market_events": "a4eda777df5470f460545169b65cf70f2c7c4e5f7cf928647de73860a8e1e8d3",
+            "plans": "7e258a7a6b543247a791f2896b4554b9371191f1e12099f7cbc80916889fe084",
+            "probes": "6352a27e8e598faa2be12ef6e913501ce747d429fa4c24e95975533e664f8237",
+            "social_events": "d5dfedf174fb8e863990d8de0d3f8edb2795d8cef2611873074763615927a342",
+            "trust_events": "9cfd9b4b33f378109b405518ad4b5fb5826595a1708b58b0d23d96517cbb7bb2"
+          },
+          "k": 0,
+          "timing": {
+            "llm_seconds": 0.6233496732311323,
+            "probe_seconds": 4.879418624914251,
+            "replay_seconds": 0.6179359579691663,
+            "simulation_seconds": 18.032956709037535
+          }
+        },
+        {
+          "compressed_bytes": 39559853,
+          "cost": {
+            "input_tokens": 0,
+            "logical_requests": 357,
+            "output_tokens": 0,
+            "real_requests": 0,
+            "remote_attempts": 0,
+            "simulated_requests": 357
+          },
+          "digests": {
+            "belief_observations": "636947ccaefe23fa598cde25cb013b46deaf2eca105e791ed49ac1f4776a6296",
+            "daily": "cd946653a97485dc979f7c8528f491fd6b68d751c0c4887f9da8dbbddbc8617a",
+            "decisions": "fc943ab54b3cfc0080289aa06efa9b34c7ea23102f5cb744203ff3c5c1ed379a",
+            "final_snapshot": "684a9a553f1d39c2b7cd2cf06458ee0f837a5ca96377a25632c5444749033879",
+            "market_events": "e35e52062cc4ced98bdd195c1b1ae5ea10c21d59dea151cbcf9866d009255530",
+            "plans": "8f6e1fb6e4abc9c1ee79b13ffb4a0aaf1aadf27f745eaaf781ede8d793b27a01",
+            "probes": "6f87587ad873f509962fc7b9f524b4cb710c3319fd7025d4cab2566a5d14fdcf",
+            "social_events": "1b71efd6877716d96702c79523767101eefbc5cda489a8dd87fbf30e3dbc2e3e",
+            "trust_events": "d55f2d6c3a7c9b26c7d4684097051b47a76d764aa823e511d75a4d1c82204bc4"
+          },
+          "k": 40,
+          "timing": {
+            "llm_seconds": 1.8599616650026292,
+            "probe_seconds": 2.841116708004847,
+            "replay_seconds": 0.6163050000322983,
+            "simulation_seconds": 19.130495748016983
+          }
+        }
+      ]
+    },
+    "before-repeat": {
+      "formal_experiment": false,
+      "full": true,
+      "input_bundle_sha256": "ba85cd6a22500aababd529785def35880e09917200ec5ace1cbcdae800118f14",
+      "profiled": false,
+      "real_llm_requests": 0,
+      "runtime_environment": {
+        "packages": {
+          "jsonschema": "4.26.0",
+          "networkx": "3.6.1",
+          "numpy": "2.4.6",
+          "pandas": "3.0.3"
+        },
+        "platform": "macOS-15.6-arm64-arm-64bit",
+        "python": "3.11.10"
+      },
+      "shared_warmup_cost": {
+        "input_tokens": 0,
+        "logical_requests": 120,
+        "output_tokens": 0,
+        "real_requests": 0,
+        "remote_attempts": 0,
+        "simulated_requests": 120
+      },
+      "simulation_peak_rss_bytes": 2126659584,
+      "source_sha256": "d3a0a8a7dda1780b4a83b41aed3f5d01fcaf555e4222ecb05affc3edd9e476e8",
+      "wall_seconds": 88.99832541600335,
+      "worlds": [
+        {
+          "compressed_bytes": 39408211,
+          "cost": {
+            "input_tokens": 0,
+            "logical_requests": 354,
+            "output_tokens": 0,
+            "real_requests": 0,
+            "remote_attempts": 0,
+            "simulated_requests": 354
+          },
+          "digests": {
+            "belief_observations": "bb1be0bb168221e2e4dc923d8e38974fa6a8be3d4404785f7c45d014b1f31141",
+            "daily": "39db68c9bdeac1b1a2c7e31f5ff1f1feff0e983906b8893219164962782de90f",
+            "decisions": "799be97fea3f59594f9267082cc0bfbdf8e148c3536a22fba61462ed61023574",
+            "final_snapshot": "63ece8e1b373db0c6c928a715bc9ca24474fb7608b69c3045eb4a0bbf8f65275",
+            "market_events": "a4eda777df5470f460545169b65cf70f2c7c4e5f7cf928647de73860a8e1e8d3",
+            "plans": "7e258a7a6b543247a791f2896b4554b9371191f1e12099f7cbc80916889fe084",
+            "probes": "6352a27e8e598faa2be12ef6e913501ce747d429fa4c24e95975533e664f8237",
+            "social_events": "d5dfedf174fb8e863990d8de0d3f8edb2795d8cef2611873074763615927a342",
+            "trust_events": "9cfd9b4b33f378109b405518ad4b5fb5826595a1708b58b0d23d96517cbb7bb2"
+          },
+          "k": 0,
+          "timing": {
+            "llm_seconds": 0.5236561193596572,
+            "probe_seconds": 3.7801599169615656,
+            "replay_seconds": 0.5900618749437854,
+            "simulation_seconds": 15.839759123860858
+          }
+        },
+        {
+          "compressed_bytes": 39577212,
+          "cost": {
+            "input_tokens": 0,
+            "logical_requests": 357,
+            "output_tokens": 0,
+            "real_requests": 0,
+            "remote_attempts": 0,
+            "simulated_requests": 357
+          },
+          "digests": {
+            "belief_observations": "636947ccaefe23fa598cde25cb013b46deaf2eca105e791ed49ac1f4776a6296",
+            "daily": "cd946653a97485dc979f7c8528f491fd6b68d751c0c4887f9da8dbbddbc8617a",
+            "decisions": "fc943ab54b3cfc0080289aa06efa9b34c7ea23102f5cb744203ff3c5c1ed379a",
+            "final_snapshot": "684a9a553f1d39c2b7cd2cf06458ee0f837a5ca96377a25632c5444749033879",
+            "market_events": "e35e52062cc4ced98bdd195c1b1ae5ea10c21d59dea151cbcf9866d009255530",
+            "plans": "8f6e1fb6e4abc9c1ee79b13ffb4a0aaf1aadf27f745eaaf781ede8d793b27a01",
+            "probes": "6f87587ad873f509962fc7b9f524b4cb710c3319fd7025d4cab2566a5d14fdcf",
+            "social_events": "1b71efd6877716d96702c79523767101eefbc5cda489a8dd87fbf30e3dbc2e3e",
+            "trust_events": "d55f2d6c3a7c9b26c7d4684097051b47a76d764aa823e511d75a4d1c82204bc4"
+          },
+          "k": 40,
+          "timing": {
+            "llm_seconds": 1.6487323861801997,
+            "probe_seconds": 2.741188667132519,
+            "replay_seconds": 0.6184068750590086,
+            "simulation_seconds": 18.804952706210315
+          }
+        }
+      ]
+    },
+    "after-final": {
+      "formal_experiment": false,
+      "full": true,
+      "input_bundle_sha256": "ba85cd6a22500aababd529785def35880e09917200ec5ace1cbcdae800118f14",
+      "profiled": false,
+      "real_llm_requests": 0,
+      "runtime_environment": {
+        "packages": {
+          "jsonschema": "4.26.0",
+          "networkx": "3.6.1",
+          "numpy": "2.4.6",
+          "pandas": "3.0.3",
+          "zstandard": "0.26.0"
+        },
+        "platform": "macOS-15.6-arm64-arm-64bit",
+        "python": "3.11.10"
+      },
+      "shared_warmup_cost": {
+        "input_tokens": 0,
+        "logical_requests": 120,
+        "output_tokens": 0,
+        "real_requests": 0,
+        "remote_attempts": 0,
+        "simulated_requests": 120
+      },
+      "simulation_peak_rss_bytes": 1475526656,
+      "source_sha256": "9e25b7f7246423668bd08fb281e1ac16e0484b378840c4279eccc2695924b9cc",
+      "wall_seconds": 75.4335284170229,
+      "worlds": [
+        {
+          "compressed_bytes": 16710630,
+          "cost": {
+            "input_tokens": 0,
+            "logical_requests": 354,
+            "output_tokens": 0,
+            "real_requests": 0,
+            "remote_attempts": 0,
+            "simulated_requests": 354
+          },
+          "digests": {
+            "belief_observations": "bb1be0bb168221e2e4dc923d8e38974fa6a8be3d4404785f7c45d014b1f31141",
+            "daily": "39db68c9bdeac1b1a2c7e31f5ff1f1feff0e983906b8893219164962782de90f",
+            "decisions": "799be97fea3f59594f9267082cc0bfbdf8e148c3536a22fba61462ed61023574",
+            "final_snapshot": "63ece8e1b373db0c6c928a715bc9ca24474fb7608b69c3045eb4a0bbf8f65275",
+            "market_events": "a4eda777df5470f460545169b65cf70f2c7c4e5f7cf928647de73860a8e1e8d3",
+            "plans": "7e258a7a6b543247a791f2896b4554b9371191f1e12099f7cbc80916889fe084",
+            "probes": "6352a27e8e598faa2be12ef6e913501ce747d429fa4c24e95975533e664f8237",
+            "social_events": "d5dfedf174fb8e863990d8de0d3f8edb2795d8cef2611873074763615927a342",
+            "trust_events": "9cfd9b4b33f378109b405518ad4b5fb5826595a1708b58b0d23d96517cbb7bb2"
+          },
+          "k": 0,
+          "timing": {
+            "llm_seconds": 0.5387057565385476,
+            "probe_seconds": 3.384641582961194,
+            "replay_seconds": 0.4081696670036763,
+            "simulation_seconds": 13.565449498593807
+          }
+        },
+        {
+          "compressed_bytes": 16703407,
+          "cost": {
+            "input_tokens": 0,
+            "logical_requests": 357,
+            "output_tokens": 0,
+            "real_requests": 0,
+            "remote_attempts": 0,
+            "simulated_requests": 357
+          },
+          "digests": {
+            "belief_observations": "636947ccaefe23fa598cde25cb013b46deaf2eca105e791ed49ac1f4776a6296",
+            "daily": "cd946653a97485dc979f7c8528f491fd6b68d751c0c4887f9da8dbbddbc8617a",
+            "decisions": "fc943ab54b3cfc0080289aa06efa9b34c7ea23102f5cb744203ff3c5c1ed379a",
+            "final_snapshot": "684a9a553f1d39c2b7cd2cf06458ee0f837a5ca96377a25632c5444749033879",
+            "market_events": "e35e52062cc4ced98bdd195c1b1ae5ea10c21d59dea151cbcf9866d009255530",
+            "plans": "8f6e1fb6e4abc9c1ee79b13ffb4a0aaf1aadf27f745eaaf781ede8d793b27a01",
+            "probes": "6f87587ad873f509962fc7b9f524b4cb710c3319fd7025d4cab2566a5d14fdcf",
+            "social_events": "1b71efd6877716d96702c79523767101eefbc5cda489a8dd87fbf30e3dbc2e3e",
+            "trust_events": "d55f2d6c3a7c9b26c7d4684097051b47a76d764aa823e511d75a4d1c82204bc4"
+          },
+          "k": 40,
+          "timing": {
+            "llm_seconds": 0.5460343280574307,
+            "probe_seconds": 2.1693602920277044,
+            "replay_seconds": 0.8775387920904905,
+            "simulation_seconds": 13.945281376945786
+          }
+        }
+      ]
+    },
+    "after-repeat": {
+      "formal_experiment": false,
+      "full": true,
+      "input_bundle_sha256": "ba85cd6a22500aababd529785def35880e09917200ec5ace1cbcdae800118f14",
+      "profiled": false,
+      "real_llm_requests": 0,
+      "runtime_environment": {
+        "packages": {
+          "jsonschema": "4.26.0",
+          "networkx": "3.6.1",
+          "numpy": "2.4.6",
+          "pandas": "3.0.3",
+          "zstandard": "0.26.0"
+        },
+        "platform": "macOS-15.6-arm64-arm-64bit",
+        "python": "3.11.10"
+      },
+      "shared_warmup_cost": {
+        "input_tokens": 0,
+        "logical_requests": 120,
+        "output_tokens": 0,
+        "real_requests": 0,
+        "remote_attempts": 0,
+        "simulated_requests": 120
+      },
+      "simulation_peak_rss_bytes": 1538523136,
+      "source_sha256": "9e25b7f7246423668bd08fb281e1ac16e0484b378840c4279eccc2695924b9cc",
+      "wall_seconds": 70.32447091606446,
+      "worlds": [
+        {
+          "compressed_bytes": 16702066,
+          "cost": {
+            "input_tokens": 0,
+            "logical_requests": 354,
+            "output_tokens": 0,
+            "real_requests": 0,
+            "remote_attempts": 0,
+            "simulated_requests": 354
+          },
+          "digests": {
+            "belief_observations": "bb1be0bb168221e2e4dc923d8e38974fa6a8be3d4404785f7c45d014b1f31141",
+            "daily": "39db68c9bdeac1b1a2c7e31f5ff1f1feff0e983906b8893219164962782de90f",
+            "decisions": "799be97fea3f59594f9267082cc0bfbdf8e148c3536a22fba61462ed61023574",
+            "final_snapshot": "63ece8e1b373db0c6c928a715bc9ca24474fb7608b69c3045eb4a0bbf8f65275",
+            "market_events": "a4eda777df5470f460545169b65cf70f2c7c4e5f7cf928647de73860a8e1e8d3",
+            "plans": "7e258a7a6b543247a791f2896b4554b9371191f1e12099f7cbc80916889fe084",
+            "probes": "6352a27e8e598faa2be12ef6e913501ce747d429fa4c24e95975533e664f8237",
+            "social_events": "d5dfedf174fb8e863990d8de0d3f8edb2795d8cef2611873074763615927a342",
+            "trust_events": "9cfd9b4b33f378109b405518ad4b5fb5826595a1708b58b0d23d96517cbb7bb2"
+          },
+          "k": 0,
+          "timing": {
+            "llm_seconds": 0.5165494934190065,
+            "probe_seconds": 2.894159624935128,
+            "replay_seconds": 0.41265962505713105,
+            "simulation_seconds": 12.895625625737011
+          }
+        },
+        {
+          "compressed_bytes": 16697365,
+          "cost": {
+            "input_tokens": 0,
+            "logical_requests": 357,
+            "output_tokens": 0,
+            "real_requests": 0,
+            "remote_attempts": 0,
+            "simulated_requests": 357
+          },
+          "digests": {
+            "belief_observations": "636947ccaefe23fa598cde25cb013b46deaf2eca105e791ed49ac1f4776a6296",
+            "daily": "cd946653a97485dc979f7c8528f491fd6b68d751c0c4887f9da8dbbddbc8617a",
+            "decisions": "fc943ab54b3cfc0080289aa06efa9b34c7ea23102f5cb744203ff3c5c1ed379a",
+            "final_snapshot": "684a9a553f1d39c2b7cd2cf06458ee0f837a5ca96377a25632c5444749033879",
+            "market_events": "e35e52062cc4ced98bdd195c1b1ae5ea10c21d59dea151cbcf9866d009255530",
+            "plans": "8f6e1fb6e4abc9c1ee79b13ffb4a0aaf1aadf27f745eaaf781ede8d793b27a01",
+            "probes": "6f87587ad873f509962fc7b9f524b4cb710c3319fd7025d4cab2566a5d14fdcf",
+            "social_events": "1b71efd6877716d96702c79523767101eefbc5cda489a8dd87fbf30e3dbc2e3e",
+            "trust_events": "d55f2d6c3a7c9b26c7d4684097051b47a76d764aa823e511d75a4d1c82204bc4"
+          },
+          "k": 40,
+          "timing": {
+            "llm_seconds": 0.5387193197384477,
+            "probe_seconds": 1.9940835410961881,
+            "replay_seconds": 0.3996631249319762,
+            "simulation_seconds": 13.788668374880217
+          }
+        }
+      ]
+    }
+  },
+  "batch_storage": {
+    "before-full": {
+      "batch_bytes": 94624391,
+      "ledger_bytes": 348160
+    },
+    "before-repeat": {
+      "batch_bytes": 94663775,
+      "ledger_bytes": 352256
+    },
+    "after-final": {
+      "batch_bytes": 49090836,
+      "ledger_bytes": 348160
+    },
+    "after-repeat": {
+      "batch_bytes": 49077078,
+      "ledger_bytes": 348160
+    }
+  },
+  "compression_microbenchmark": {
+    "stdlib": {
+      "raw_bytes": 318661158,
+      "raw_sha256": "f81ed50820f0123bece0bc54bb30cb849846a4a9f9aa507c23f2cb5dc28fef1e",
+      "rows": [
+        {
+          "codec": "gzip-1",
+          "bytes": 39559853,
+          "encode_seconds": 1.2758851669495925,
+          "decode_seconds": 0.4826879999600351
+        },
+        {
+          "codec": "gzip-3",
+          "bytes": 35732497,
+          "encode_seconds": 1.4398182079894468,
+          "decode_seconds": 0.41358112497255206
+        },
+        {
+          "codec": "gzip-6",
+          "bytes": 27264610,
+          "encode_seconds": 3.0604342910228297,
+          "decode_seconds": 0.37063562497496605
+        },
+        {
+          "codec": "gzip-9",
+          "bytes": 25515473,
+          "encode_seconds": 6.153630041982979,
+          "decode_seconds": 0.3629505420103669
+        },
+        {
+          "codec": "xz-0",
+          "bytes": 23570132,
+          "encode_seconds": 3.7236560409655795,
+          "decode_seconds": 1.428358000004664
+        }
+      ]
+    },
+    "zstandard": {
+      "zstandard": "0.26.0",
+      "zstd_library": [
+        1,
+        6,
+        0
+      ],
+      "raw_bytes": 318661158,
+      "raw_sha256": "f81ed50820f0123bece0bc54bb30cb849846a4a9f9aa507c23f2cb5dc28fef1e",
+      "rows": [
+        {
+          "codec": "zstd-1",
+          "bytes": 23762229,
+          "encode_seconds": 0.2763432909268886,
+          "decode_seconds": 0.15544683299958706
+        },
+        {
+          "codec": "zstd-3",
+          "bytes": 24258251,
+          "encode_seconds": 0.31999683391768485,
+          "decode_seconds": 0.17335933295544237
+        },
+        {
+          "codec": "zstd-6",
+          "bytes": 20711290,
+          "encode_seconds": 1.2457871659426019,
+          "decode_seconds": 0.15555004100315273
+        },
+        {
+          "codec": "zstd-9",
+          "bytes": 16699487,
+          "encode_seconds": 1.8132827919907868,
+          "decode_seconds": 0.13311354105826467
+        },
+        {
+          "codec": "zstd-12",
+          "bytes": 16565106,
+          "encode_seconds": 3.102220624918118,
+          "decode_seconds": 0.12981958303134888
+        }
+      ]
+    }
+  },
+  "acceptance": {
+    "unit_tests_passed": 669,
+    "core_worlds": 52,
+    "full_cognition_worlds": 2,
+    "full_protocol_worlds": 24,
+    "autonomy_small_worlds": 12,
+    "cognition_small_worlds": 12,
+    "active_memory_worlds": 2,
+    "development_topology_seeds": 20,
+    "mechanism_contrasts": 16,
+    "social_off_graph_invariance": {
+      "checked": [
+        {
+          "exact_economic_trajectory_match": true,
+          "k": 0,
+          "seed": 101,
+          "topologies": [
+            "baseline",
+            "bridged",
+            "segregated"
+          ]
+        },
+        {
+          "exact_economic_trajectory_match": true,
+          "k": 40,
+          "seed": 101,
+          "topologies": [
+            "baseline",
+            "bridged",
+            "segregated"
+          ]
+        }
+      ],
+      "comparison_count": 2
+    },
+    "source_unchanged": true,
+    "legacy_gzip_and_new_zstd_independent_audit": [
+      {
+        "artifacts": 2,
+        "batch": "before-full",
+        "elapsed_seconds": 44.03702220809646,
+        "engineering_passed": true
+      },
+      {
+        "artifacts": 2,
+        "batch": "after-final",
+        "elapsed_seconds": 49.57164820795879,
+        "engineering_passed": true
+      }
+    ],
+    "wheel_version": "0.9.0",
+    "wheel_source_files": 51,
+    "wheel_sha256": "d90f2a3a7590476791e679454d258afb5fd6b5cbb05efaacc5b2f65ab6b33da5",
+    "installed_wheel_worlds": 2,
+    "real_model_requests": 0,
+    "scientific_validation_complete": false
+  }
+}

@@ -3,11 +3,19 @@
 import copy
 import gzip
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
 import pytest
+import zstandard
 
-from wolfbench.artifacts import copy_json_tree, write_json_gzip
+from wolfbench.artifacts import (
+    copy_json_tree,
+    read_json,
+    write_json,
+    write_json_gzip,
+    write_json_zstd,
+)
 from wolfbench.core.evaluation import replay_accounts
 from wolfbench.core.market import LimitOrderBook
 from wolfbench.llm.backend import DecisionRequest, MockBackend, _compiled_validator
@@ -71,6 +79,7 @@ def test_retrieval_cache_is_bounded_and_copies_only_agent_values():
             {"market": {"tick": i}, "day": 0, "observed_messages": []}, config
         )
         assert len(memory._terms) <= 8
+        assert len(memory._relevance) <= 8
         assert set(memory._by_id) == {r["memory_id"] for r in memory.records}
     serialized = asdict(memory)
     assert "_terms" not in serialized and "_by_id" not in serialized
@@ -128,3 +137,116 @@ def test_fast_artifact_compression_is_lossless_deterministic_and_strict(tmp_path
         write_json_gzip(a, value)
     with pytest.raises(ValueError):
         write_json_gzip(tmp_path / "invalid.gz", {"x": float("nan")})
+
+
+@pytest.mark.parametrize(
+    "writer,suffix", [(write_json, ".json"), (write_json_gzip, ".gz"), (write_json_zstd, ".zst")]
+)
+def test_current_and_historical_artifacts_read_back_exactly(tmp_path, writer, suffix):
+    value = {"中文": [1e-300, -0.0, 9007199254740993, {"nested": [True, None]}]}
+    a, b = tmp_path / ("a" + suffix), tmp_path / ("b" + suffix)
+    writer(a, value)
+    writer(b, value)
+    assert a.read_bytes() == b.read_bytes()
+    assert read_json(a) == value
+    assert json.dumps(read_json(a), sort_keys=True) == json.dumps(value, sort_keys=True)
+    with pytest.raises(FileExistsError):
+        writer(a, value)
+    invalid = tmp_path / ("invalid" + suffix)
+    with pytest.raises(ValueError):
+        writer(invalid, {"x": float("nan")})
+    assert not invalid.exists()
+
+
+@pytest.mark.parametrize("damage", ["truncate", "checksum", "trailing", "second_frame"])
+def test_zstandard_artifact_corruption_is_rejected(tmp_path, damage):
+    path = tmp_path / "corrupt.json.zst"
+    write_json_zstd(path, {"receipt": ["exact evidence", 3]})
+    data = path.read_bytes()
+    if damage == "truncate":
+        data = data[:-1]
+    elif damage == "checksum":
+        data = data[:-1] + bytes([data[-1] ^ 1])
+    elif damage == "trailing":
+        data += b"ignored evidence"
+    else:
+        data += data
+    path.write_bytes(data)
+    with pytest.raises(zstandard.ZstdError):
+        read_json(path)
+
+
+@pytest.mark.parametrize("payload", [b'{"x":1,"x":2}', b'{"x":NaN}', b'{"x":1e999}'])
+def test_compressed_json_still_rejects_ambiguous_and_nonfinite_evidence(tmp_path, payload):
+    path = tmp_path / "invalid.json.zst"
+    path.write_bytes(zstandard.ZstdCompressor(write_checksum=True).compress(payload))
+    with pytest.raises(ValueError):
+        read_json(path)
+
+
+def test_memory_query_changes_and_reused_evicted_ids_do_not_reuse_relevance():
+    config = CognitionConfig(archive_size=2, retrieve_count=1)
+    memory = ExperienceMemory(query="liquidity")
+    memory.add("a", 1, "message", "liquidity", 0.5, config)
+    memory.add("b", 2, "message", "correction", 0.5, config)
+
+    def retrieve(tick):
+        return memory.observe_for_plan(
+            {"market": {"tick": tick}, "day": 0, "observed_messages": []}, config
+        )["memories"][0]
+
+    assert retrieve(3)["record"]["memory_id"] == "a"
+    memory.query = "correction"
+    assert retrieve(4)["record"]["memory_id"] == "b"
+    memory.add("c", 5, "message", "unrelated", 0.5, config)
+    memory.add("a", 6, "message", "correction", 0.5, config)
+    selected = retrieve(7)
+    assert selected["record"]["memory_id"] == "a"
+    assert selected["components"]["relevance"] == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [],
+        (None, True, -0.0, 1e-300),
+        [{"text": '转发\n"\\', "values": [i, 0.1]} for i in range(300)],
+        {"empty": [], "plans": [{"number": i} for i in range(300)], "metadata": {"a": 1}},
+        {1: "non-string key"},
+        42,
+    ],
+)
+def test_streamed_json_preserves_the_exact_standard_encoder_bytes(tmp_path, value):
+    path = tmp_path / "stream.json.zst"
+    write_json_zstd(path, value)
+    packed = path.read_bytes()
+    assert zstandard.get_frame_parameters(packed).has_checksum
+    decoder = zstandard.ZstdDecompressor().decompressobj()
+    assert decoder.decompress(packed) == json.dumps(
+        value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode("utf-8")
+    assert decoder.eof and not decoder.unused_data
+
+
+def test_failed_stream_never_publishes_a_partial_evidence_file(tmp_path):
+    path = tmp_path / "late-error.json.zst"
+    with pytest.raises(ValueError):
+        write_json_zstd(path, [0] * 300 + [float("nan")])
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_concurrent_writers_cannot_overwrite_evidence(tmp_path):
+    path = tmp_path / "shared.json.zst"
+
+    def write(marker):
+        try:
+            write_json_zstd(path, {"owner": marker, "events": [marker] * 300})
+            return marker
+        except FileExistsError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = [v for v in pool.map(write, (1, 2)) if v is not None]
+    assert len(winners) == 1
+    assert read_json(path) == {"owner": winners[0], "events": [winners[0]] * 300}
+    assert list(tmp_path.iterdir()) == [path]

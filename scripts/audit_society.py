@@ -1,4 +1,4 @@
-"""Stdlib-only audit and figure-ready propagation counts from saved evidence.
+"""Independent audit and figure-ready propagation counts from saved evidence.
 
 No simulator/controller imports. Counts describe actual recorded delivery, not
 belief, persuasion or independently estimated causal influence.
@@ -13,6 +13,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+import zstandard
 
 
 def audit_cognition(world):
@@ -116,7 +118,7 @@ def audit_cognition(world):
 
 
 def audit_autonomy(world):
-    """Stdlib-only cross-check of private receipt ownership and plan execution."""
+    """Cross-check private receipt ownership and execution without simulator imports."""
     protocol = world["context"].get("decision_protocol", {})
     if protocol.get("mode") != "autonomous":
         return None
@@ -193,7 +195,15 @@ def audit(batch, output):
             raw = path.read_bytes()
             if hashlib.sha256(raw).hexdigest() != artifact["sha256"]:
                 raise ValueError("raw hash mismatch")
-            world = json.loads(gzip.decompress(raw))
+            if path.suffix == ".zst":
+                decoder = zstandard.ZstdDecompressor().decompressobj()
+                decoded = decoder.decompress(raw)
+                if not decoder.eof or decoder.unused_data:
+                    raise ValueError("expected exactly one complete Zstandard frame")
+            else:
+                decoded = gzip.decompress(raw)
+            world = json.loads(decoded)
+            del raw, decoded
             autonomy = audit_autonomy(world)
             spec = world["context"]["spec"]
             styles = {p["agent_id"]: p["profile"]["style"] for p in world["population"]}

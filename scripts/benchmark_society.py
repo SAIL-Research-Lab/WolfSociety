@@ -6,9 +6,9 @@ timed; post-run digest calculation is excluded. This cannot benchmark a GPU.
 
 import argparse
 import cProfile
-import gzip
 import json
 import pstats
+import sys
 import time
 from pathlib import Path
 
@@ -89,6 +89,14 @@ def main():
         backend_config={"kind": "mock", "budget_path": str(args.output) + ".db"},
     )
     elapsed = time.perf_counter() - started
+    # Exclude the later, deliberately expensive full-evidence digest calculation.
+    peak_rss = None
+    if sys.platform in ("darwin", "linux"):
+        import resource
+
+        peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if sys.platform == "linux":
+            peak_rss *= 1024
     if args.profile:
         profiler.disable()
         profiler.dump_stats(str(args.output) + ".prof")
@@ -101,7 +109,7 @@ def main():
     worlds = []
     for item in report["groups"][0]["worlds"]:
         path = args.output / item["path"]
-        world = json.loads(gzip.decompress(path.read_bytes()))
+        world = read_json(path)
         worlds.append(
             {
                 "k": world["k"],
@@ -111,10 +119,12 @@ def main():
                 "compressed_bytes": path.stat().st_size,
             }
         )
+        del world
     write_json(
         args.output / "benchmark.json",
         {
             "wall_seconds": elapsed,
+            "simulation_peak_rss_bytes": peak_rss,
             "profiled": args.profile,
             "full": args.full,
             "source_sha256": canonical_hash(package_source_manifest()),

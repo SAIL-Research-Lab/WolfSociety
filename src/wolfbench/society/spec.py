@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, time
+from functools import cached_property
 from zoneinfo import ZoneInfo
 
 from wolfbench.artifacts import canonical_hash
@@ -146,12 +147,22 @@ class SocietySpec:
 
     def session(self, day: int) -> tuple[int, int]:
         integer(day, "session index")
+        return self._sessions[day]
+
+    @cached_property
+    def _sessions(self) -> tuple[tuple[int, int], ...]:
+        # Derived immutable calendar; excluded from dataclass serialization/hash.
         zone = ZoneInfo("America/New_York")
         start = datetime.fromisoformat(self.session_dates[0]).replace(tzinfo=zone).timestamp()
-        date = datetime.fromisoformat(self.session_dates[day]).date()
         return tuple(
-            int(datetime.combine(date, t, zone).timestamp() - start)
-            for t in (time(9, 30), time(16))
+            tuple(
+                int(
+                    datetime.combine(datetime.fromisoformat(day).date(), t, zone).timestamp()
+                    - start
+                )
+                for t in (time(9, 30), time(16))
+            )
+            for day in self.session_dates
         )
 
     def phase(self, day: int, family: str, harmful: bool) -> str:

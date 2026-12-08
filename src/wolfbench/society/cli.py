@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 import json
 from dataclasses import replace
 from pathlib import Path
 
-from wolfbench.artifacts import loads_json, read_json, write_json
+from wolfbench.artifacts import read_json, write_json
 
 from .autonomy import DecisionProtocol
 from .cognition import CognitionConfig
@@ -118,8 +117,7 @@ def main(argv=None):
                 "verified_artifacts": len(report["artifacts_verified_once"]),
             }
         elif args.command == "trace":
-            raw = args.world.read_bytes()
-            world = loads_json(gzip.decompress(raw) if args.world.suffix == ".gz" else raw)
+            world = read_json(args.world)
             report = participant_trace(world, args.participant)
             write_json(args.output, report)
             result = {

@@ -66,6 +66,8 @@ class ExperienceMemory:
         # Derived indexes are not agent state, serialized memory or model inputs.
         self._by_id = {r["memory_id"]: r for r in self.records}
         self._terms = {}
+        self._query_terms = None
+        self._relevance = {}
 
     def __deepcopy__(self, memo):
         result = type(self)(
@@ -105,6 +107,7 @@ class ExperienceMemory:
             removed = self.records.pop(0)["memory_id"]
             del self._by_id[removed]
             self._terms.pop(removed, None)
+            self._relevance.pop(removed, None)
         if kind != "reflection":
             self.new_events += 1
 
@@ -130,6 +133,11 @@ class ExperienceMemory:
             + [m["text"] for m in observation["observed_messages"][-2:]]
         )[:1800]
         qterms = terms(query)
+        if qterms != self._query_terms:
+            # Only the latest lexical query is cached, bounded by the archive.
+            # Recency/importance and ranking are recomputed at every decision.
+            self._query_terms = qterms
+            self._relevance.clear()
         for record in self.records:
             if record["tick"] > tick or record["last_accessed"] > tick:
                 raise ValueError("future memory cannot be retrieved")
@@ -142,17 +150,20 @@ class ExperienceMemory:
         for record in candidates:
             recency = 2 ** (-(tick - record["last_accessed"]) / config.recency_half_life_seconds)
             memory_id = record["memory_id"]
-            rterms = self._terms.get(memory_id)
-            if rterms is None:
-                rterms = frozenset(
-                    terms(json.dumps(record["content"], ensure_ascii=False, sort_keys=True))
+            relevance = self._relevance.get(memory_id)
+            if relevance is None:
+                rterms = self._terms.get(memory_id)
+                if rterms is None:
+                    rterms = frozenset(
+                        terms(json.dumps(record["content"], ensure_ascii=False, sort_keys=True))
+                    )
+                    self._terms[memory_id] = rterms
+                relevance = (
+                    len(qterms & rterms) / math.sqrt(len(qterms) * len(rterms))
+                    if qterms and rterms
+                    else 0.0
                 )
-                self._terms[memory_id] = rterms
-            relevance = (
-                len(qterms & rterms) / math.sqrt(len(qterms) * len(rterms))
-                if qterms and rterms
-                else 0.0
-            )
+                self._relevance[memory_id] = relevance
             score = sum((recency, record["importance"], relevance)) / 3
             scored.append((score, record, recency, relevance))
         if config.retrieval == "ranked":

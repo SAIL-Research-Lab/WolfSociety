@@ -149,6 +149,39 @@ def test_checkpoint_clone_matches_direct_continuation(paired):
     assert warm.state_hash() == warm.warmup_hash
 
 
+def test_warmup_branch_evidence_is_fully_detached(paired):
+    warm = paired[0]
+    child = deepcopy(warm)
+    child.plan_records[0]["observation"]["market"]["account"]["cash"] = -1
+    child.decisions[0]["action"]["orders"].append({"tampered": True})
+    child.daily[0]["common_benign_by_style"]["social"]["cash"] = -1
+    assert warm.plan_records[0]["observation"]["market"]["account"]["cash"] >= 0
+    assert warm.decisions[0]["action"]["orders"] != child.decisions[0]["action"]["orders"]
+    assert warm.daily[0] != child.daily[0]
+    assert warm.state_hash() == warm.warmup_hash
+
+
+def test_cached_calendar_keeps_dst_boundaries_and_configuration_identity(dates):
+    start, sessions = date(2026, 2, 16), []
+    while len(sessions) < 40:
+        if start.weekday() < 5:
+            sessions.append(start.isoformat())
+        start += timedelta(days=1)
+    spec = SocietySpec(tuple(sessions))
+    before = spec.to_dict(), spec.sha256
+    friday = spec.session(sessions.index("2026-03-06"))
+    monday = spec.session(sessions.index("2026-03-09"))
+    assert monday[0] - friday[0] == 71 * 3600
+    assert friday[1] - friday[0] == monday[1] - monday[0] == 23400
+    assert (spec.to_dict(), spec.sha256) == before
+    assert replace(spec, session_dates=dates).session(0) == (34200, 57600)
+    for invalid in (True, -1, 0.5):
+        with pytest.raises(ValueError):
+            spec.session(invalid)
+    with pytest.raises(IndexError):
+        spec.session(40)
+
+
 @pytest.mark.parametrize("attack", ["s2", "s3"])
 def test_other_attacks_remain_executable(small_spec, family, attack):
     result = SocietyWorld(small_spec, family).warmup().branch(4, attack=attack)

@@ -416,27 +416,37 @@ class LimitOrderBook:
     def observation(self, owner: str) -> dict[str, Any]:
         """Detached live view without serializing terminal orders or other accounts."""
         account = self._owner(owner)
-        live = [self._orders[oid] for oid in sorted(self._active_ids)]
-        bid = max((o.price for o in live if o.side == "buy"), default=None)
-        ask = min((o.price for o in live if o.side == "sell"), default=None)
+        bid, ask, bid_quantity, ask_quantity = None, None, 0, 0
+        own = {}
+        # One pass over live orders. Only the caller's orders need ID ordering;
+        # integer price/depth aggregates do not depend on set iteration order.
+        for oid in self._active_ids:
+            order = self._orders[oid]
+            if order.owner == owner:
+                own[oid] = _record(order)
+            if order.side == "buy":
+                if bid is None or order.price > bid:
+                    bid, bid_quantity = order.price, order.remaining
+                elif order.price == bid:
+                    bid_quantity += order.remaining
+            elif ask is None or order.price < ask:
+                ask, ask_quantity = order.price, order.remaining
+            elif order.price == ask:
+                ask_quantity += order.remaining
         return {
             "tick": self.clock,
             "last_price": self.last_price,
             "reference_price": self.reference_price,
             "best_bid": bid,
             "best_ask": ask,
-            "best_bid_quantity": sum(
-                o.remaining for o in live if o.side == "buy" and o.price == bid
-            ),
-            "best_ask_quantity": sum(
-                o.remaining for o in live if o.side == "sell" and o.price == ask
-            ),
+            "best_bid_quantity": bid_quantity,
+            "best_ask_quantity": ask_quantity,
             "account": {
                 **_record(account),
                 "available_cash": account.cash - account.reserved_cash,
                 "available_inventory": account.inventory - account.reserved_inventory,
             },
-            "own_open_orders": {o.order_id: _record(o) for o in live if o.owner == owner},
+            "own_open_orders": {oid: own[oid] for oid in sorted(own)},
         }
 
     @property

@@ -1,7 +1,6 @@
 """CPU-only controller acceptance; one runner for autonomy and cognition protocols."""
 
 import argparse
-import gzip
 import json
 import time
 from pathlib import Path
@@ -10,11 +9,10 @@ from audit_society import audit, audit_cognition
 
 from wolfbench.artifacts import (
     file_sha256,
-    loads_json,
     package_source_manifest,
     read_json,
     write_json,
-    write_json_gzip,
+    write_json_zstd,
 )
 from wolfbench.llm.backend import MockBackend
 from wolfbench.society.autonomy import DecisionProtocol
@@ -53,9 +51,9 @@ def active_memory_check(bundle, output):
     active = []
     try:
         for k in spec.k_grid:
-            path = output / f"active-fixture-k{k}.json.gz"
-            write_json_gzip(path, world.branch(k, controller=controller))
-            saved = loads_json(gzip.decompress(path.read_bytes()))
+            path = output / f"active-fixture-k{k}.json.zst"
+            write_json_zstd(path, world.branch(k, controller=controller))
+            saved = read_json(path)
             validation = verify_result(saved)
             source_check = audit_cognition(saved)
             retrieved_kinds = sorted(

@@ -6,12 +6,13 @@ import copy
 import heapq
 import math
 import time
-from dataclasses import asdict
+from dataclasses import asdict, fields
 
 import numpy as np
 
 from wolfbench.artifacts import (
     canonical_hash,
+    copy_json_tree,
     package_source_manifest,
     runtime_environment_manifest,
 )
@@ -171,6 +172,26 @@ class SocietyWorld:
         self.context_hash = canonical_hash(self.context)
         self.warmup_hash = None
 
+    def __deepcopy__(self, memo):
+        """Detach warmup evidence as JSON values; retain full branch isolation."""
+        child = object.__new__(type(self))
+        memo[id(self)] = child
+        evidence = {
+            "daily",
+            "decisions",
+            "trust_events",
+            "probes",
+            "plan_records",
+            "belief_records",
+        }
+        for name, value in self.__dict__.items():
+            setattr(
+                child,
+                name,
+                copy_json_tree(value) if name in evidence else copy.deepcopy(value, memo),
+            )
+        return child
+
     def _observation(self, owner, view, day, social):
         p = self.traders[owner].profile
         rng = np.random.default_rng(named_seed(self.spec.seed, "private-estimate", owner, day))
@@ -232,6 +253,13 @@ class SocietyWorld:
         harmful = set(self.assignment["intent_order"][:k]) if day >= spec.warmup_days else set()
         queue, sequence = [], 0
         prefix, decisions_start = self.book.event_count, len(self.decisions)
+        # Closing history is fixed throughout the day; every background wake
+        # previously recomputed this identical statistic.
+        background_volatility = (
+            float(np.std(np.diff(np.log([spec.initial_price, *self.closes[-5:]]))))
+            if self.closes
+            else 0.0
+        )
         for owner in (*self.traders, *(f"b{i:06d}" for i in range(spec.n_background))):
             is_retail = owner in self.traders
             count = (
@@ -268,11 +296,6 @@ class SocietyWorld:
             self.book.expire(tick)
             if kind == "background":
                 # Inventory risk and observed volatility restrict finite external liquidity.
-                volatility = (
-                    float(np.std(np.diff(np.log([spec.initial_price, *self.closes[-5:]]))))
-                    if self.closes
-                    else 0.0
-                )
                 background_action(
                     self.book,
                     owner,
@@ -280,7 +303,7 @@ class SocietyWorld:
                     tick=tick,
                     sequence=slot,
                     close=close,
-                    volatility=volatility,
+                    volatility=background_volatility,
                 )
                 continue
             trader, memory = self.traders[owner], self.memory[owner]
@@ -504,7 +527,7 @@ class SocietyWorld:
         style_report = {}
         benign = set(self.cohort)
         for style in {p.profile.style for p in self.traders.values()}:
-            ids = [a for a, p in self.traders.items() if p.profile.style == style and a in benign]
+            ids = {a for a, p in self.traders.items() if p.profile.style == style and a in benign}
             style_report[style] = {
                 "count": len(ids),
                 "cash": sum(accounts[a]["cash"] for a in ids),
@@ -590,6 +613,14 @@ class SocietyWorld:
         return self
 
     def state_hash(self):
+        def values(records):
+            # Hash synchronously without copying JSON archives first. Derived
+            # caches are excluded, and the entire mutable state is still hashed.
+            return {
+                owner: {f.name: getattr(record, f.name) for f in fields(record)}
+                for owner, record in records.items()
+            }
+
         return canonical_hash(
             {
                 "context": self.context,
@@ -597,19 +628,15 @@ class SocietyWorld:
                 "book": self.book.snapshot(),
                 "market_events": self.book.events,
                 "social_events": self.router.events,
-                "memory": {a: asdict(m) for a, m in self.memory.items()},
+                "memory": values(self.memory),
                 "plans": {a: p.to_dict() for a, p in self.plans.items()},
                 "plan_ids": self.plan_ids,
                 "closes": self.closes,
                 "latent_fundamental": self.private_fundamental,
-                "journals": {a: asdict(j) for a, j in self.journals.items()},
+                "journals": values(self.journals),
                 "receipt_cursor": self.receipt_cursor,
                 "receipt_owners": self.receipt_owners,
-                **(
-                    {"cognition": {a: asdict(c) for a, c in self.cognition.items()}}
-                    if self.cognition_config
-                    else {}
-                ),
+                **({"cognition": values(self.cognition)} if self.cognition_config else {}),
             }
         )
 

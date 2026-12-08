@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -10,12 +9,11 @@ from pathlib import Path
 from wolfbench.artifacts import (
     canonical_hash,
     file_sha256,
-    loads_json,
     package_source_manifest,
     read_json,
     runtime_environment_manifest,
     write_json,
-    write_json_gzip,
+    write_json_zstd,
 )
 from wolfbench.llm.backend import MockBackend, VLLMBackend
 
@@ -125,8 +123,8 @@ def _group(payload):
                 namespace=f"{directory.name}/{Path(output).name}/observation",
             )
             result["engineering_validation"] = verify_result(result)
-            path = directory / f"k{k}.json.gz"
-            write_json_gzip(path, result)
+            path = directory / f"k{k}.json.zst"
+            write_json_zstd(path, result)
             records.append(
                 {
                     "k": k,
@@ -137,6 +135,9 @@ def _group(payload):
                 }
             )
             verified[k] = paired_view(result)
+            # Assignment evaluates the next branch before replacing this name.
+            # Release the full trajectory now, not after the next world finishes.
+            del result
         if 0 in verified:
             write_json(
                 directory / "paired.json",
@@ -295,7 +296,7 @@ def _analyze_batch(batch):
             path = (batch / row["path"]).resolve()
             if not path.is_relative_to(batch) or file_sha256(path) != row["sha256"]:
                 raise ValueError("raw artifact missing, escaped or changed")
-            result = loads_json(gzip.decompress(path.read_bytes()))
+            result = read_json(path)
             if result["k"] != row["k"] or result["context"]["source_hash"] != source_hash:
                 raise ValueError("artifact identity differs from the batch manifest")
             g, context = group["group"], result["context"]
@@ -317,6 +318,7 @@ def _analyze_batch(batch):
             result["engineering_validation"] = verify_result(result)
             verified[row["k"]] = paired_view(result)
             checked.append({"batch": str(batch), "path": row["path"], "sha256": row["sha256"]})
+            del result
         if 0 in verified:
             pairs.extend(
                 {"group": group["group"], **paired_metrics(verified[0], r)}

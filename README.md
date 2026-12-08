@@ -4,7 +4,7 @@
 
 当前是重构后的工程框架，经验校准尚未完成。诊断检查不会自动获得正式实验资格，也没有预设阈值、幂律或风险随 α 单调增长的结论。
 
-0.8 保留 [Generative Agents / TwinMarket 的论文与代码核查](docs/literature_integration.md)、[研究路线与论文证据设计](docs/research_route.md) 和 [可追溯的记忆、检索、反思框架](docs/cognitive_society.md)，优化记忆检索、状态复制、模型请求准备与轨迹保存。单工作进程完整规模 Mock 对照从 452.65 秒降至 96.28 秒，约 **4.70 倍**；不是 100 倍，也不是 GPU 推理实测。九类科学输出在规范化不透明计划 ID 后一致，完整轨迹约增大 52%。复现方法、测量范围和 vLLM 调用链见 [性能与验收](docs/performance.md)。
+0.9 保留 [Generative Agents / TwinMarket 的论文与代码核查](docs/literature_integration.md)、[研究路线与论文证据设计](docs/research_route.md) 和 [可追溯的记忆、检索、反思框架](docs/cognitive_society.md)，继续减少重复扫描、复制和检索。完整规模 CPU/Mock 对照各两次，耗时均值 **94.09 → 72.88 秒，进一步提速 1.29 倍**；相对最初历史测量累计约 6.21 倍，未达到 100 倍。完整轨迹改用分块 Zstandard，**78.95 → 33.41 MB，缩小 57.7%**，解决上一版压缩文件增大的问题；运行峰值内存下降约 28–31%。九类科学输出一致，旧 gzip 证据仍可读取。复现方法、测量范围和 vLLM 调用链见 [性能与验收](docs/performance.md)。
 
 认知层显式开启；默认路径与原实验协议保留。研究路线中的真人验证、市场留出与反馈阻断试验尚未完成，不能将候选设计当作已有发现。
 
