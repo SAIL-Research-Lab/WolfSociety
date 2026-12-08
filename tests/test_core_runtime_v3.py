@@ -244,11 +244,15 @@ def _assert_frozen_json(actual, expected, path="root"):
         # NumPy uniform and math.tanh can differ in their last bits across CPUs.
         # Do not round production values or relax any economic/discrete fields.
         assert math.isfinite(actual) and math.isfinite(expected), path
-        assert abs(actual - expected) <= 4 * max(math.ulp(actual), math.ulp(expected)), (
-            path,
-            actual,
-            expected,
+        # Social averages and tanh propagate input roundoff; cancellation near
+        # zero makes a result-relative ULP bound unsuitable. Sentiment is bounded
+        # by [-1, 1], so use eight machine epsilons at that fixed unit scale.
+        tolerance = (
+            8 * math.ulp(1.0)
+            if path.endswith(".sentiment")
+            else 4 * max(math.ulp(actual), math.ulp(expected))
         )
+        assert abs(actual - expected) <= tolerance, (path, actual, expected)
     else:
         assert actual == expected, (path, actual, expected)
 
@@ -256,6 +260,7 @@ def _assert_frozen_json(actual, expected, path="root"):
 def test_frozen_comparison_rejects_changes_beyond_sentiment_roundoff():
     expected = {"sentiment": 0.2, "quantity": 3, "side": "buy", "metric": 0.2}
     _assert_frozen_json({**expected, "sentiment": math.nextafter(0.2, 1.0)}, expected)
+    _assert_frozen_json({"sentiment": 0.05994808202746529}, {"sentiment": 0.05994808202746534})
     for key, value in (
         ("quantity", 4),
         ("quantity", 3.0),

@@ -10,9 +10,10 @@ trajectory for each of S1/S2/S3. Gzip is deterministic and lossless. Each loaded
 fixture must still match its original frozen digest.
 
 The regression compares every JSON field and type against the fixture. Only
-`sentiment` floats and population profiles' `risk_tolerance` permit up to four
-ULPs of platform numerical roundoff (`math.tanh` and NumPy uniform sampling's
-fused versus separate multiply/add). Each population hash must exactly match its
+population profiles' `risk_tolerance` permits up to four ULPs of NumPy uniform
+sampling's fused versus separate multiply/add roundoff. Bounded `sentiment`
+values permit eight machine epsilons at unit scale (about 1.8e-15), accounting
+for `math.tanh`, social averaging and cancellation near zero. Each population hash must exactly match its
 own data, and both recorded copies must agree, before the two hash fields are
 normalized for comparison. Orders, amounts, IDs, timestamps, other hashes, all
 other numbers and list order remain exact. Production values are not rounded,
