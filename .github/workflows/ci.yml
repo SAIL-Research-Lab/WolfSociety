@@ -19,23 +19,19 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-      - name: Install framework and plotting tests
-        run: python -m pip install -e '.[dev,plot]'
+      - name: Install study and test dependencies
+        run: python -m pip install -e '.[dev]'
       - name: Run tests
         run: python -m pytest -q
       - name: Check source hygiene
         run: |
-          python -m ruff check src tests
-          python -m ruff format --check src tests
-      - name: Check reproducible diagnostic workflow
-        run: python -m wolfbench run-study --config examples/diagnostic_plan.json --output runs/ci-workflow
-      - name: Check the supported attack registry
-        run: python -m wolfbench attacks
-      - name: Exercise all three mechanisms without model calls
+          python -m ruff check src scripts tests
+          python -m ruff format --check src scripts tests
+      - name: Verify the frozen plan and a Mock interface world
         run: |
-          for attack in s1 s2 s3; do
-            python -m wolfbench diagnose --attack "$attack" --n-agents 12 --horizon 12 --k 3
-          done
+          python -m wolfbench society plan --output runs/ci-plan.json
+          python -m wolfbench society run --plan runs/ci-plan.json --stage interface --output runs/ci-pilot
+          python -m wolfbench society analyze --batch runs/ci-pilot --output runs/ci-audit
       - name: Validate optional service scripts
         run: |
           bash -n scripts/serve_vllm.sh

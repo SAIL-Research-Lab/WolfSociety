@@ -3,19 +3,11 @@ import pytest
 from wolfbench.core.observed_network import load_retweet_edges
 
 
-def test_observed_ids_and_counts_preserved_with_explicit_hypothesis(tmp_path):
+def test_preserve_large_ids_and_integer_counts(tmp_path):
     path = tmp_path / "graph.csv"
     path.write_text("source,target,weight\n1234567890123456789,1234567890123456788,12\n")
     observed = load_retweet_edges(path)
-    assert len(observed.nodes) == 2
-    assert observed.edges[0][2] == 12
-    with pytest.raises(ValueError, match="explicit"):
-        observed.exposure_hypothesis(probability=0.3, assumption="")
-    graph, evidence = observed.exposure_hypothesis(probability=0.3, assumption="sensitivity only")
-    assert graph.edges[0].probability == 0.3  # Count 12 is not a probability.
-    assert not evidence["calibrated"]
-    assert evidence["date"] is None
-    assert set(evidence["node_id_mapping"]) == set(observed.nodes)
+    assert observed.edges == (("1234567890123456789", "1234567890123456788", 12),)
 
 
 @pytest.mark.parametrize("row", ["a,b,NaN", "a,b,0", "a,b,1.5", "a,a,1", "a,b,1\na,b,1"])
@@ -47,7 +39,8 @@ def test_graph_and_source_digest_are_derived_from_the_same_captured_bytes(tmp_pa
 
 
 @pytest.mark.parametrize(
-    "changes", [{"source_sha256": ["a"] * 64}, {"sampling": {"mutable": 1}}, {"date": []}]
+    "changes",
+    [{"source_sha256": ["a"] * 64}, {"sampling": {"mutable": 1}}, {"dropped_self_loops": True}],
 )
 def test_observed_provenance_is_immutable_metadata(changes):
     from wolfbench.core.observed_network import ObservedRetweetNetwork

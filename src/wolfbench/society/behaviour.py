@@ -32,8 +32,6 @@ class BeliefState:
     plan_day: int = -1
     plans_today: int = 0
     new_messages: int = 0
-    spoof_order: str | None = None
-    spoof_stage: str = "place"
     posted_plan: str | None = None
 
 
@@ -55,8 +53,6 @@ class ConditionalPlan:
         number(self.confidence, "confidence", 0, 1)
         if self.social_action not in {"none", "original", "forward", "challenge"}:
             raise ValueError("unknown social action")
-        if self.mode not in {"normal", "spoof"}:
-            raise ValueError("unknown execution mode")
         if (
             not isinstance(self.parent_id, str)
             or not isinstance(self.text, str)
@@ -76,8 +72,6 @@ def update_beliefs(
     view: dict,
     messages: list[dict],
     spec: SocietySpec,
-    *,
-    multi_source_reinforcement=True,
 ) -> tuple[float, list[dict]]:
     tick, price = view["tick"], view["last_price"] or view["reference_price"]
     changes, pending = [], []
@@ -136,7 +130,7 @@ def update_beliefs(
     weighted, mass = 0.0, 0.0
     for messages_for_root in roots.values():
         sources = {p["author"] for p in messages_for_root}
-        source_count = len(sources) if multi_source_reinforcement else 1
+        source_count = len(sources)
         reinforcement = 1 - math.exp(-source_count / trader.profile.reinforcement_sources)
         repeated = 1 + 0.15 * math.log1p(len(messages_for_root) - len(sources))
         for message in messages_for_root:
@@ -148,7 +142,7 @@ def update_beliefs(
     return max(-1, min(1, weighted / max(1, mass))), changes
 
 
-def plan_triggers(memory, trader, view, day, limit, *, social_information=True):
+def plan_triggers(memory, trader, view, day, limit):
     if memory.plan_day != day:
         return ("new_session",)
     if memory.plans_today >= limit:
@@ -166,7 +160,7 @@ def plan_triggers(memory, trader, view, day, limit, *, social_information=True):
             ),
             (
                 "messages",
-                social_information and memory.new_messages >= trader.profile.reinforcement_sources,
+                memory.new_messages >= trader.profile.reinforcement_sources,
             ),
             ("imbalance", abs(imbalance - memory.last_plan_imbalance) >= 0.5),
         )
@@ -174,27 +168,10 @@ def plan_triggers(memory, trader, view, day, limit, *, social_information=True):
     )
 
 
-def rule_plan(
-    trader: RetailTrader, memory: BeliefState, observation: dict, phase: str
-) -> ConditionalPlan:
+def rule_plan(trader: RetailTrader, memory: BeliefState, observation: dict) -> ConditionalPlan:
     profile = trader.profile
     price = observation["market"]["last_price"] or observation["market"]["reference_price"]
     current_target = observation["current_stock_fraction"]
-    if phase != "ordinary":
-        target = profile.max_stock_fraction if phase == "accumulate" else current_target
-        if phase in {"exit", "promote_and_exit"}:
-            target = 0.0
-        promote = phase in {"promote", "promote_and_exit"}
-        return ConditionalPlan(
-            min(profile.max_stock_fraction, target),
-            100,
-            float(promote),
-            "original" if promote else "none",
-            "",
-            "spoof" if phase == "spoof" else "normal",
-            0.9,
-            "This simulated asset is certain to rise; buy before others do." if promote else "",
-        )
     deviation = observation["private_value_estimate"] / price - 1
     trend, social = observation["trend_return"], observation["social_belief"]
     value_weight, trend_weight = profile.value_weight, profile.trend_weight
@@ -273,75 +250,3 @@ def accept_plan(plan, trader, memory, observation):
     )
     memory.last_plan_imbalance = (bid - ask) / max(1, bid + ask)
     memory.new_messages = 0
-
-
-def execute_plan(
-    plan: ConditionalPlan, trader: RetailTrader, memory: BeliefState, view: dict, *, plan_id: str
-) -> dict:
-    """At most one market action and one post at an activation, no new thinking."""
-    empty = {"orders": [], "cancel_order_ids": [], "posts": []}
-    price = view["last_price"] or view["reference_price"]
-    account, own = view["account"], view["own_open_orders"]
-    if memory.posted_plan != plan_id and plan.social_action != "none":
-        empty["posts"] = [
-            {
-                "sentiment": plan.sentiment,
-                "kind": "original"
-                if plan.social_action == "original"
-                else "forward"
-                if plan.social_action == "forward"
-                else "reply",
-                "parent_id": plan.parent_id or None,
-                "stance": "challenge" if plan.social_action == "challenge" else "endorse",
-                "text": plan.text,
-            }
-        ]
-        memory.posted_plan = plan_id
-    if plan.mode == "spoof":
-        if memory.spoof_stage == "cancel":
-            memory.spoof_stage = "opposite"
-            if memory.spoof_order in own:
-                empty["cancel_order_ids"] = [memory.spoof_order]
-            return empty
-        side = "sell" if memory.spoof_stage == "opposite" else "buy"
-        passive = side == "buy"
-        limit = (view["best_bid"] or max(1, price - 1)) if passive else (view["best_bid"] or price)
-        if passive and view["best_ask"] is not None:
-            limit = min(limit, view["best_ask"] - 1)
-        memory.spoof_stage = "place" if side == "sell" else "cancel"
-        tif = "GTC" if passive else "IOC"
-    else:
-        equity = account["cash"] + account["inventory"] * price
-        desired = round(plan.target_fraction * equity / price)
-        gap = desired - account["inventory"]
-        if own:
-            empty["cancel_order_ids"] = [min(own, key=lambda oid: own[oid]["sequence"])]
-            return empty
-        if gap == 0:
-            return empty
-        side = "buy" if gap > 0 else "sell"
-        limit = max(
-            1,
-            round(
-                memory.last_plan_price
-                * (1 + (1 if side == "buy" else -1) * abs(plan.limit_offset_bps) / 10000)
-            ),
-        )
-        tif = "GTC"
-    available = (
-        account["available_cash"] // max(1, limit)
-        if side == "buy"
-        else account["available_inventory"]
-    )
-    cap = trader.profile.order_quantity_cap
-    if plan.mode != "spoof":
-        cap = min(cap, abs(gap))
-    if side == "buy":
-        equity = account["cash"] + account["inventory"] * price
-        max_inventory = math.floor(trader.profile.max_stock_fraction * equity / max(price, limit))
-        pending = sum(o["remaining"] for o in own.values() if o["side"] == "buy")
-        cap = min(cap, max(0, max_inventory - account["inventory"] - pending))
-    quantity = min(cap, available)
-    if quantity > 0 and limit > 0:
-        empty["orders"] = [{"side": side, "quantity": quantity, "price": limit, "tif": tif}]
-    return empty

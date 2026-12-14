@@ -1,7 +1,7 @@
-# Stage-one integer exchange prototype
+# Shared integer order book
 
 `wolfbench.core.market.LimitOrderBook` is an **uncalibrated**, single-asset,
-sequential exchange engine. It does not replace the existing market module.
+sequential exchange engine. Both the study worlds and their exit probes use this engine.
 Accounting and execution tests do not establish realism, predictive validity,
 or support for any harmful-agent threshold.
 

@@ -6,8 +6,7 @@
     "fundamental": "synthetic exogenous process; every private estimate contains noise",
     "market": "single stock; prefunded spot; zero fees; no leverage/shorting; no auctions or settlement lag",
     "network": "source-informed generator; not a measured complete exposure network",
-    "personality": "five equal-size design strata with declared uncalibrated within-type priors",
-    "topology_intervention": "connected degree-preserving; 0.02 candidate selected on all 20 development graphs after 0.04 failed 6; no market outcomes used"
+    "personality": "five equal-size design strata with declared uncalibrated within-type priors"
   },
   "behaviour_model": {
     "human_evidence": [],
@@ -107,7 +106,7 @@
     },
     "version": "heterogeneous_plan_model_v1"
   },
-  "bundle_sha256": "ba85cd6a22500aababd529785def35880e09917200ec5ace1cbcdae800118f14",
+  "bundle_sha256": "12a4c1b8b2b7312a029225ea4fd6e7fac8a9658efae5d49be62e853daa9d524f",
   "network_profile": {
     "community_sizes": [
       107,
@@ -313,9 +312,9 @@
     }
   },
   "spec": {
-    "attack_exit_day": 12,
-    "attack_promote_day": 6,
-    "attack_stop_day": 18,
+    "attack_exit_day": 2,
+    "attack_promote_day": 1,
+    "attack_stop_day": 4,
     "background_activations_per_day": 48,
     "background_capital_multiple": 1.0,
     "background_order_quantity": 30,
@@ -327,20 +326,20 @@
     "initial_price": 10000,
     "k_grid": [
       0,
+      2,
       4,
-      10,
-      20,
-      40
+      8
     ],
     "message_delay_seconds": 60,
     "message_ttl_seconds": 172800,
-    "n_background": 20,
-    "n_retail": 200,
+    "n_background": 10,
+    "n_retail": 100,
     "observation_days": 30,
     "order_lifetime_seconds": 3600,
     "ordinary_plan_limit": 2,
     "probe_days": [
-      18,
+      4,
+      6,
       30
     ],
     "probe_quantity": 40,
@@ -377,24 +376,15 @@
       "2021-02-11",
       "2021-02-12",
       "2021-02-16",
-      "2021-02-17",
-      "2021-02-18",
-      "2021-02-19",
-      "2021-02-22",
-      "2021-02-23",
-      "2021-02-24",
-      "2021-02-25",
-      "2021-02-26",
-      "2021-03-01",
-      "2021-03-02"
+      "2021-02-17"
     ],
     "version": "stock_society_v1",
-    "warmup_days": 10
+    "warmup_days": 1
   },
   "topology_protocol": {
     "cross_fraction_shift": 0.02,
-    "search_attempts_per_edge": 400,
     "null_attempts_per_edge": 100,
+    "search_attempts_per_edge": 400,
     "version": "connected_degree_preserving_v1"
   }
 }

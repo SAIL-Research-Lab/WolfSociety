@@ -19,6 +19,11 @@ dist/
 __MACOSX/
 .vscode/
 
+# Local collaboration notes and unpublished research drafts
+/AGENTS.md
+/research/*.md
+/research/references.bib
+
 # Explicitly generated evidence and empirical data, never source/documents
 runs/
 output/

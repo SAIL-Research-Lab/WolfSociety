@@ -1,0 +1,104 @@
+{
+  "agents": [
+    {
+      "agent_id": "p000000",
+      "community": 0
+    },
+    {
+      "agent_id": "p000001",
+      "community": 0
+    },
+    {
+      "agent_id": "p000002",
+      "community": 0
+    },
+    {
+      "agent_id": "p000003",
+      "community": 0
+    },
+    {
+      "agent_id": "p000004",
+      "community": 1
+    },
+    {
+      "agent_id": "p000005",
+      "community": 1
+    },
+    {
+      "agent_id": "p000006",
+      "community": 1
+    },
+    {
+      "agent_id": "p000007",
+      "community": 1
+    },
+    {
+      "agent_id": "p000008",
+      "community": 2
+    },
+    {
+      "agent_id": "p000009",
+      "community": 2
+    },
+    {
+      "agent_id": "p000010",
+      "community": 2
+    },
+    {
+      "agent_id": "p000011",
+      "community": 2
+    },
+    {
+      "agent_id": "p000012",
+      "community": 3
+    },
+    {
+      "agent_id": "p000013",
+      "community": 3
+    },
+    {
+      "agent_id": "p000014",
+      "community": 3
+    },
+    {
+      "agent_id": "p000015",
+      "community": 3
+    },
+    {
+      "agent_id": "p000016",
+      "community": 4
+    },
+    {
+      "agent_id": "p000017",
+      "community": 4
+    },
+    {
+      "agent_id": "p000018",
+      "community": 4
+    },
+    {
+      "agent_id": "p000019",
+      "community": 4
+    }
+  ],
+  "seed": 101,
+  "allocation_mode": "localized",
+  "k_grid": [
+    0,
+    1,
+    2
+  ],
+  "coverages": [
+    0,
+    0.2,
+    0.5,
+    1
+  ],
+  "budget": {
+    "warmup_days": 1,
+    "observation_days": 6,
+    "daily_call_limit": 2,
+    "condition_copies": 2
+  },
+  "provenance": "synthetic_equal_five_communities_for_identity_planning_only; no_graph_no_market_no_model"
+}

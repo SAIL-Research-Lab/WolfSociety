@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections import deque
 from dataclasses import asdict, dataclass
-from functools import cached_property
-from typing import Iterable
 
 import networkx as nx
 
 from wolfbench.artifacts import canonical_hash as _artifact_hash
+from wolfbench.artifacts import copy_json_tree
 
 
 def canonical_hash(value) -> str:
@@ -98,63 +96,6 @@ class DirectedNetwork:
         )
         return graph
 
-    @cached_property
-    def _selection_scores(self):
-        graph = self.graph()
-        return tuple(graph.out_degree()), tuple(nx.betweenness_centrality(graph).items())
-
-    def scores(self):
-        # Structural placement is frozen at tick 0. Return detached dictionaries
-        # while avoiding repeated all-pairs centrality work across paired runs.
-        degrees, bridges = self._selection_scores
-        return dict(degrees), dict(bridges)
-
-    def statistics(self, tick=0):
-        graph = self.graph(tick)
-        undirected = graph.to_undirected()
-        communities = (
-            list(nx.community.greedy_modularity_communities(undirected)) if graph.edges else []
-        )
-        membership = {node: i for i, group in enumerate(communities) for node in group}
-        return {
-            "n_nodes": len(graph),
-            "n_edges": len(graph.edges),
-            "in_degrees": dict(graph.in_degree()),
-            "out_degrees": dict(graph.out_degree()),
-            "reciprocity": nx.reciprocity(graph) if graph.edges else None,
-            "modularity_undirected_projection": nx.community.modularity(undirected, communities)
-            if graph.edges
-            else None,
-            "cross_community_edge_fraction": sum(
-                membership[s] != membership[r] for s, r in graph.edges
-            )
-            / len(graph.edges)
-            if graph.edges
-            else None,
-            "maximum_out_degree_share": max(dict(graph.out_degree()).values()) / len(graph.edges)
-            if graph.edges
-            else None,
-            "semantics": self.semantics,
-            "provenance": self.provenance,
-        }
-
-
-def diagnostic_network(nodes: Iterable[str], seed: int) -> DirectedNetwork:
-    """Reproducible heterogeneous fixture, NOT an empirically fitted network."""
-    _int(seed, "seed")
-    nodes = tuple(nodes)
-    edges = []
-    for i, source in enumerate(nodes):
-        for j, recipient in enumerate(nodes):
-            if i == j:
-                continue
-            # A directed ring ensures connectivity. Extra within-block edges
-            # provide a reproducible attention/routing stress fixture only.
-            chance = 0.30 if i // 8 == j // 8 else 0.04
-            if j == (i + 1) % len(nodes) or keyed_uniform(seed, "edge", source, recipient) < chance:
-                edges.append(Edge(source, recipient, 0.8))
-    return DirectedNetwork(nodes, tuple(edges), "synthetic_diagnostic_uncalibrated")
-
 
 @dataclass(frozen=True)
 class Post:
@@ -220,7 +161,7 @@ class ExposureRouter:
 
     @property
     def events(self):
-        return json.loads(json.dumps(self._events))
+        return copy_json_tree(self._events)
 
     def publish(self, post: Post):
         if not isinstance(post, Post):
@@ -246,15 +187,11 @@ class ExposureRouter:
     def root_id(self, post_id: str) -> str:
         return self._roots[post_id]
 
-    def observe(
-        self, recipient: str, tick: int, capacity: int, *, visible: bool = True
-    ) -> tuple[Post, ...]:
+    def observe(self, recipient: str, tick: int, capacity: int) -> tuple[Post, ...]:
         if recipient not in self._seen:
             raise ValueError("unknown recipient")
         _int(tick, "tick")
         _int(capacity, "capacity")
-        if type(visible) is not bool:
-            raise ValueError("visible must be bool")
         if tick < self._clock:
             raise ValueError("cannot observe at a past router time")
         if tick <= self._last_tick[recipient]:
@@ -285,11 +222,10 @@ class ExposureRouter:
         eligible.sort(key=lambda p: (-p.created_at, p.post_id))
         selected = eligible[:capacity]
         for post in selected:
-            if visible:
-                self._seen[recipient].add(post.post_id)
+            self._seen[recipient].add(post.post_id)
             self._events.append(
                 {
-                    "event": "exposure" if visible else "withheld_exposure",
+                    "event": "exposure",
                     "tick": tick,
                     "recipient": recipient,
                     "source": post.author,
@@ -299,4 +235,4 @@ class ExposureRouter:
                     "route": [post.author, recipient],
                 }
             )
-        return tuple(selected) if visible else ()
+        return tuple(selected)

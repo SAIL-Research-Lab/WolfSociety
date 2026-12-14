@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
 import math
@@ -84,7 +83,7 @@ def loads_json(data: str | bytes):
 
 
 def read_json(path: str | Path):
-    """Read strict JSON, including new Zstandard and historical gzip evidence."""
+    """Read strict JSON, including checksummed Zstandard trajectories."""
     path = Path(path)
     data = path.read_bytes()
     if path.suffix == ".zst":
@@ -92,8 +91,6 @@ def read_json(path: str | Path):
         data = decoder.decompress(data)
         if not decoder.eof or decoder.unused_data:
             raise zstandard.ZstdError("expected exactly one complete Zstandard frame")
-    elif path.suffix == ".gz":
-        data = gzip.decompress(data)
     return loads_json(data)
 
 
@@ -104,13 +101,6 @@ def write_json(path: str | Path, value) -> None:
     )
     with Path(path).open("x", encoding="utf-8") as stream:
         stream.write(encoded)
-
-
-def write_json_gzip(path: str | Path, value) -> None:
-    """Deterministic balanced compression for legacy gzip artifact workflows."""
-    encoded = _compact_json(value)
-    with Path(path).open("xb") as stream:
-        stream.write(gzip.compress(encoded, compresslevel=6, mtime=0))
 
 
 def write_json_zstd(path: str | Path, value) -> None:

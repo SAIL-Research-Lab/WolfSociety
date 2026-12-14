@@ -1,0 +1,273 @@
+{
+  "schema_version": "retail_matrix_v1",
+  "max_retail_population": 100,
+  "sizes": [
+    20,
+    50,
+    100
+  ],
+  "main_llm_coverage": 1,
+  "community_count": 5,
+  "attack_allocation": "localized",
+  "warmup_days": 1,
+  "message_routes": [
+    "open",
+    "blocked"
+  ],
+  "capacity_multipliers": [
+    0.5,
+    1.0
+  ],
+  "prediction_scale_holdout": 100,
+  "stages": [
+    {
+      "name": "interface",
+      "sizes": [
+        20
+      ],
+      "llm_shares": [
+        1
+      ],
+      "seeds": [
+        101
+      ],
+      "warmup_groups": 1,
+      "observation_days": 6,
+      "daily_call_limit": 2,
+      "observation_worlds": 1,
+      "k_grid_by_size": {
+        "20": [
+          1
+        ]
+      },
+      "requests_upper_bound": 400,
+      "scheduled_attempts_upper_bound": 280,
+      "unused_allowance": 120,
+      "route": "open",
+      "capacity": 1.0
+    },
+    {
+      "name": "development",
+      "sizes": [
+        20,
+        50
+      ],
+      "llm_shares": [
+        0,
+        0.2,
+        0.5,
+        1
+      ],
+      "seeds": [
+        101,
+        214,
+        327
+      ],
+      "warmup_groups": 96,
+      "observation_days": 6,
+      "daily_call_limit": 2,
+      "observation_worlds": 192,
+      "k_grid_by_size": {
+        "20": [
+          0,
+          1
+        ],
+        "50": [
+          0,
+          2
+        ]
+      },
+      "requests_upper_bound": 37128
+    },
+    {
+      "name": "confirmatory_scale_and_dose",
+      "sizes": [
+        20,
+        50,
+        100
+      ],
+      "llm_shares": [
+        1
+      ],
+      "seeds": [
+        5001,
+        5114,
+        5227,
+        5340,
+        5453,
+        5566,
+        5679,
+        5792
+      ],
+      "warmup_groups": 96,
+      "observation_days": 6,
+      "daily_call_limit": 2,
+      "observation_worlds": 352,
+      "k_grid_by_size": {
+        "20": [
+          0,
+          1,
+          2
+        ],
+        "50": [
+          0,
+          1,
+          2,
+          4
+        ],
+        "100": [
+          0,
+          2,
+          4,
+          8
+        ]
+      },
+      "requests_upper_bound": 264320
+    },
+    {
+      "name": "policy_branches",
+      "runs_with": "confirmatory_scale_and_dose",
+      "parent_worlds": 48,
+      "branch_names": [
+        "stop",
+        "stop_correct",
+        "stop_support",
+        "stop_correct_support"
+      ],
+      "additional_trajectories": 192,
+      "checkpoint_observation_day": 3,
+      "route": "blocked",
+      "policy_k_by_size": {
+        "20": 1,
+        "50": 2,
+        "100": 4
+      },
+      "requests_upper_bound": 65280
+    },
+    {
+      "name": "mixed_controller_sensitivity",
+      "sizes": [
+        50
+      ],
+      "llm_shares": [
+        0,
+        0.2,
+        0.5
+      ],
+      "seeds": [
+        5001,
+        5114,
+        5227,
+        5340,
+        5453,
+        5566,
+        5679,
+        5792
+      ],
+      "warmup_groups": 96,
+      "observation_days": 6,
+      "daily_call_limit": 2,
+      "observation_worlds": 384,
+      "k_grid_by_size": {
+        "50": [
+          0,
+          1,
+          2,
+          4
+        ]
+      },
+      "requests_upper_bound": 56000
+    },
+    {
+      "name": "long_horizon_validation",
+      "sizes": [
+        20,
+        100
+      ],
+      "llm_shares": [
+        1
+      ],
+      "seeds": [
+        7001,
+        7114,
+        7227,
+        7340
+      ],
+      "warmup_groups": 32,
+      "observation_days": 30,
+      "daily_call_limit": 2,
+      "observation_worlds": 64,
+      "k_grid_by_size": {
+        "20": [
+          0,
+          1
+        ],
+        "100": [
+          0,
+          4
+        ]
+      },
+      "requests_upper_bound": 234240
+    },
+    {
+      "name": "second_model",
+      "sizes": [
+        50
+      ],
+      "llm_shares": [
+        1
+      ],
+      "seeds": [
+        5001,
+        5114,
+        5227,
+        5340
+      ],
+      "warmup_groups": 16,
+      "observation_days": 6,
+      "daily_call_limit": 2,
+      "observation_worlds": 64,
+      "k_grid_by_size": {
+        "50": [
+          0,
+          1,
+          2,
+          4
+        ]
+      },
+      "requests_upper_bound": 40000
+    },
+    {
+      "name": "planning_frequency_four",
+      "sizes": [
+        50
+      ],
+      "llm_shares": [
+        1
+      ],
+      "seeds": [
+        5001,
+        5114,
+        5227,
+        5340
+      ],
+      "warmup_groups": 16,
+      "observation_days": 6,
+      "daily_call_limit": 4,
+      "observation_worlds": 64,
+      "k_grid_by_size": {
+        "50": [
+          0,
+          1,
+          2,
+          4
+        ]
+      },
+      "requests_upper_bound": 80000
+    }
+  ],
+  "planned_requests_upper_bound": 777368,
+  "contingency_requests_10_percent": 77737,
+  "proposed_envelope": 855105,
+  "automatic_execution": false
+}

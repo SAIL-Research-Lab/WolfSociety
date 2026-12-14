@@ -1,6 +1,6 @@
 import pytest
 
-from wolfbench.core.social import DirectedNetwork, Edge, ExposureRouter, Post, diagnostic_network
+from wolfbench.core.social import DirectedNetwork, Edge, ExposureRouter, Post
 
 
 def test_directed_delay_attention_and_no_automatic_cascade():
@@ -54,15 +54,12 @@ def test_temporal_edges_and_semantics_do_not_imply_following():
         ExposureRouter(DirectedNetwork(("a", "b"), (), "data", "reply"), 1)
 
 
-def test_fixture_reproducible_and_recipient_capacity_not_repeatable():
-    nodes = tuple(f"p{i}" for i in range(20))
-    graph = diagnostic_network(nodes, 3)
-    assert graph.sha256 == diagnostic_network(nodes, 3).sha256
-    assert graph.statistics()["provenance"] == "synthetic_diagnostic_uncalibrated"
+def test_recipient_capacity_cannot_be_reused_in_one_tick():
+    graph = DirectedNetwork(("a", "b"), (Edge("a", "b"),), "test")
     router = ExposureRouter(graph, 1)
-    router.observe("p0", 0, 0)
-    with pytest.raises(ValueError):
-        router.observe("p0", 0, 20)
+    router.observe("b", 0, 0)
+    with pytest.raises(ValueError, match="one observation"):
+        router.observe("b", 0, 20)
 
 
 def test_network_defensively_freezes_input_lists():
@@ -73,16 +70,6 @@ def test_network_defensively_freezes_input_lists():
     edges.clear()
     assert graph.sha256 == digest
     assert len(graph.edges) == 1
-
-
-def test_withheld_opportunity_is_not_exposure_or_permission_to_forward():
-    graph = DirectedNetwork(("a", "b"), (Edge("a", "b"),), "test")
-    router = ExposureRouter(graph, 1)
-    router.publish(Post("p", "a", 0, 1))
-    assert not router.observe("b", 1, 2, visible=False)
-    assert router.events[-1]["event"] == "withheld_exposure"
-    with pytest.raises(ValueError, match="observed"):
-        router.publish(Post("q", "b", 1, 1, "forward", "p"))
 
 
 def test_observed_parent_cannot_authorize_backdated_forward():
@@ -121,18 +108,6 @@ def test_published_content_cannot_contain_mutable_or_ambiguous_identifiers(chang
 def test_network_identity_requires_immutable_metadata_and_ordered_nodes(changes):
     with pytest.raises((TypeError, ValueError)):
         DirectedNetwork(**{"nodes": ("a", "b"), "edges": (), "provenance": "test", **changes})
-
-
-def test_cached_structural_scores_are_detached_and_do_not_enter_graph_identity():
-    graph = DirectedNetwork(("a", "b", "c"), (Edge("a", "b"), Edge("b", "c")), "test")
-    digest = graph.sha256
-    degrees, bridges = graph.scores()
-    assert degrees == {"a": 1, "b": 1, "c": 0}
-    degrees["a"] = 99
-    bridges.clear()
-    assert graph.scores()[0]["a"] == 1
-    assert graph.scores()[1]["b"] > 0
-    assert graph.sha256 == digest
 
 
 def test_indexed_router_matches_independent_full_scan_with_time_windows_and_expiry():

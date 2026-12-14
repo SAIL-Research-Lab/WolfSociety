@@ -1,0 +1,210 @@
+"""State-fork, bounded-resource and raw-evidence tests; never real inference."""
+
+import json
+from copy import deepcopy
+from datetime import date, timedelta
+
+import pytest
+
+from wolfbench.artifacts import canonical_hash
+from wolfbench.llm.backend import MockBackend
+from wolfbench.society.llm import PlanController, RequestBudget, hold_fixture
+from wolfbench.society.policy import POLICY_NAMES, capture_checkpoint, verify_policy_result
+from wolfbench.society.runtime import SocietyWorld
+from wolfbench.society.spec import SocietySpec
+from wolfbench.society.topology import TopologyProtocol, build_topologies, fit_network_profile
+from wolfbench.society.validation import verify_result
+
+
+@pytest.fixture(scope="module")
+def setup(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("policy")
+    source = folder / "edges.csv"
+    source.write_text("".join(f"{i},{(i + j) % 100},1\n" for i in range(100) for j in (1, 3, 7)))
+    dates, day = [], date(2026, 1, 5)
+    while len(dates) < 7:
+        if day.weekday() < 5:
+            dates.append(day.isoformat())
+        day += timedelta(days=1)
+    spec = SocietySpec(
+        tuple(dates),
+        n_retail=20,
+        n_background=2,
+        warmup_days=1,
+        observation_days=6,
+        k_grid=(0, 1, 2),
+        attack_promote_day=1,
+        attack_exit_day=2,
+        attack_stop_day=4,
+        probe_days=(3, 6),
+        background_activations_per_day=4,
+    )
+    family = build_topologies(
+        spec,
+        fit_network_profile(source),
+        protocol=TopologyProtocol(equal_communities=True).to_dict(),
+        baseline_only=True,
+    )
+    return spec, family
+
+
+def world(setup, **kwargs):
+    spec, family = setup
+    return SocietyWorld(
+        spec,
+        family,
+        mechanism={"attack_allocation": "localized", "cross_community_messages": False},
+        **kwargs,
+    )
+
+
+@pytest.fixture(scope="module")
+def paths(setup):
+    warm = world(setup).warmup()
+    before = capture_checkpoint(warm)
+    results = dict(warm.policy_branches(1))
+    assert capture_checkpoint(warm) == before
+    return warm, results
+
+
+def test_policy_continue_matches_old_branch_and_all_results_replay(paths):
+    warm, results = paths
+    direct = warm.branch(1)
+    assert tuple(results) == POLICY_NAMES
+    for key in ("market_events", "social_events", "plans", "decisions", "daily", "probes", "cost"):
+        assert results["continue"][key] == direct[key]
+    for result in results.values():
+        assert verify_result(result)["engineering_passed"]
+        assert verify_policy_result(result)["checkpoint_prefix_checked"]
+    assert len({r["policy"]["checkpoint"]["hash"] for r in results.values()}) == 1
+
+
+def test_full_state_fork_is_detached_and_preserves_causal_prefix(paths):
+    _, results = paths
+    left, right = results["stop"], results["stop_correct"]
+    cp = left["policy"]["checkpoint"]
+    assert cp["state"]["router"]["posts"]
+    assert cp["state"]["memory"] and cp["state"]["plans"]
+    for key, count in cp["prefix_counts"].items():
+        assert left[key][:count] == right[key][:count]
+    saved = canonical_hash(right)
+    clone = deepcopy(left)
+    clone["policy"]["checkpoint"]["state"]["memory"].clear()
+    clone["plans"][0]["observation"]["market"]["account"]["cash"] = -1
+    assert canonical_hash(right) == saved
+
+
+def test_support_uses_existing_cash_and_audits_spending(paths):
+    _, results = paths
+    result = results["stop_support"]
+    assert set(result["final_snapshot"]["accounts"]) == set(result["initial_accounts"])
+    assert result["final_snapshot"]["totals"]["cash"] == sum(
+        a["cash"] for a in result["initial_accounts"].values()
+    )
+    assert result["policy_cost"]["injected_cash"] == 0
+    assert any(e["quantity"] for e in result["policy_events"] if e["event"] == "support_bid")
+    for owner, committed in result["policy_cost"]["support_committed_notional"].items():
+        assert committed <= result["policy"]["support_caps"][owner]
+    changed = deepcopy(result)
+    bid = next(e for e in changed["policy_events"] if e["event"] == "support_bid")
+    bid["quantity"] += 1
+    with pytest.raises(ValueError, match="support request"):
+        verify_policy_result(changed)
+
+
+@pytest.mark.parametrize("tamper", ["prefix", "signal", "delivery", "budget", "cap"])
+def test_policy_audit_rejects_tampering(paths, tamper):
+    result = deepcopy(paths[1]["stop_correct_support"])
+    if tamper == "prefix":
+        result["daily"][0]["close"] += 1
+    elif tamper == "signal":
+        result["policy"]["signals"][0]["reference_value"] += 1
+    elif tamper == "delivery":
+        row = next(p for p in result["plans"] if p["day"] >= 4)
+        row["observation"].pop("policy_signals")
+    elif tamper == "budget":
+        result["incremental_cost"]["logical_requests"] += 1
+    else:
+        owner = next(iter(result["policy"]["support_caps"]))
+        result["policy"]["support_caps"][owner] += 1
+    with pytest.raises(ValueError):
+        verify_policy_result(result)
+
+
+def test_mock_namespace_prefix_charged_once_and_stop_preserves_old_posts(setup, tmp_path):
+    requests = []
+
+    def responder(request, schema):
+        requests.append(request.request_id)
+        plan = hold_fixture(request, schema)
+        plan.update(
+            social_action="original", text="Mock existing market discussion.", sentiment=0.1
+        )
+        assert isinstance(json.loads(request.user)["observation"], dict)
+        return plan
+
+    backend = MockBackend(responder=responder)
+    protocol = {"mode": "autonomous", "strategy_guidance": "open"}
+    with RequestBudget(tmp_path / "mock.sqlite", kind="mock") as budget:
+        controller = PlanController(backend, budget, decision_protocol=protocol)
+        warm = world(
+            setup, llm_count=20, controller_identity=controller.identity, decision_protocol=protocol
+        ).warmup(controller=controller)
+        warm_cost = budget.used
+        results = dict(warm.policy_branches(1, controller=controller, namespace="test-policy"))
+        assert budget.used - warm_cost == sum(
+            r["incremental_cost"]["logical_requests"] for r in results.values()
+        )
+        assert len(requests) == len(set(requests)) == budget.used
+    for name, result in results.items():
+        assert verify_result(result)["engineering_passed"]
+        cp = result["policy"]["checkpoint"]
+        fork = cp["state"]["next_day"]
+        prefix_plans = result["plans"][: cp["prefix_counts"]["plans"]]
+        assert all("/policy/" not in row["plan_id"] for row in prefix_plans)
+        if name != "continue":
+            assert all(
+                f"/policy/{name}/" in row["plan_id"]
+                for row in result["plans"]
+                if row["day"] >= fork
+            )
+            assert any(e["event"] == "posts_suppressed" for e in result["policy_events"])
+            assert any(
+                p["author"] in result["harmful_ids"]
+                for p in cp["state"]["router"]["posts"].values()
+            )
+            assert not any(
+                e["event"] == "post"
+                and e["author"] in result["harmful_ids"]
+                and e["created_at"] > cp["state"]["book"]["clock"]
+                for e in result["social_events"]
+            )
+        assert all(
+            p["phase"] == "ordinary"
+            for p in result["plans"]
+            if p["day"] >= setup[0].warmup_days + 4
+        )
+
+
+def test_policy_requires_declared_local_dose_and_unmodified_warmup(setup):
+    warm = world(setup).warmup()
+    with pytest.raises(ValueError, match="20%"):
+        list(warm.policy_branches(2))
+    warm.private_fundamental += 1
+    with pytest.raises(ValueError, match="unmodified"):
+        list(warm.policy_branches(1))
+
+
+@pytest.mark.parametrize("field", ["posts", "plans", "latent_fundamental"])
+def test_resigned_checkpoint_cannot_erase_old_state_or_invent_truth(paths, field):
+    result = deepcopy(paths[1]["stop_correct"])
+    cp = result["policy"]["checkpoint"]
+    if field == "posts":
+        cp["state"]["router"]["posts"].clear()
+    elif field == "plans":
+        cp["state"]["plans"].clear()
+    else:
+        cp["state"]["latent_fundamental"] += 1
+    cp["hash"] = canonical_hash({key: value for key, value in cp.items() if key != "hash"})
+    with pytest.raises(ValueError, match="checkpoint"):
+        verify_policy_result(result)

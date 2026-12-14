@@ -32,12 +32,32 @@ def _integer(value: Any, name: str, minimum: int = 0) -> int:
     return value
 
 
+def validate_order_terms(side: str, quantity: int, price: int | None, tif: str) -> None:
+    """Validate public order fields before either planning or exchange admission."""
+    if side not in ("buy", "sell"):
+        raise ValueError("side must be 'buy' or 'sell'")
+    _integer(quantity, "quantity", 1)
+    if price is not None:
+        _integer(price, "price", 1)
+    if tif not in ("GTC", "IOC"):
+        raise ValueError("tif must be 'GTC' or 'IOC'")
+    if price is None and tif != "IOC":
+        raise ValueError("market orders require tif='IOC'")
+
+
 @dataclass
 class _Account:
     cash: int
     inventory: int
     reserved_cash: int = 0
     reserved_inventory: int = 0
+
+    def balances(self):
+        return {
+            **_record(self),
+            "available_cash": self.cash - self.reserved_cash,
+            "available_inventory": self.inventory - self.reserved_inventory,
+        }
 
 
 @dataclass
@@ -117,14 +137,7 @@ class LimitOrderBook:
 
     @property
     def accounts(self) -> dict[str, dict[str, int]]:
-        return {
-            owner: {
-                **_record(account),
-                "available_cash": account.cash - account.reserved_cash,
-                "available_inventory": account.inventory - account.reserved_inventory,
-            }
-            for owner, account in sorted(self._accounts.items())
-        }
+        return {owner: account.balances() for owner, account in sorted(self._accounts.items())}
 
     def _emit(self, event_type: str, **fields: Any) -> None:
         self._events.append(
@@ -187,15 +200,7 @@ class LimitOrderBook:
         GTC orders and must be strictly later than the submission timestamp.
         """
         account = self._owner(owner)
-        if side not in ("buy", "sell"):
-            raise ValueError("side must be 'buy' or 'sell'")
-        _integer(quantity, "quantity", 1)
-        if price is not None:
-            _integer(price, "price", 1)
-        if tif not in ("GTC", "IOC"):
-            raise ValueError("tif must be 'GTC' or 'IOC'")
-        if price is None and tif != "IOC":
-            raise ValueError("market orders require tif='IOC'")
+        validate_order_terms(side, quantity, price, tif)
         now = self._time(timestamp)
         if expires_at is not None:
             _integer(expires_at, "expires_at")
@@ -441,11 +446,7 @@ class LimitOrderBook:
             "best_ask": ask,
             "best_bid_quantity": bid_quantity,
             "best_ask_quantity": ask_quantity,
-            "account": {
-                **_record(account),
-                "available_cash": account.cash - account.reserved_cash,
-                "available_inventory": account.inventory - account.reserved_inventory,
-            },
+            "account": account.balances(),
             "own_open_orders": {oid: own[oid] for oid in sorted(own)},
         }
 

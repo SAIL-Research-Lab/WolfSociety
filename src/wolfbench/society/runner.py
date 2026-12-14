@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import os
+import sqlite3
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from contextlib import closing, contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from wolfbench.artifacts import (
     canonical_hash,
     file_sha256,
+    loads_json,
     package_source_manifest,
     read_json,
     runtime_environment_manifest,
@@ -17,227 +22,281 @@ from wolfbench.artifacts import (
 )
 from wolfbench.llm.backend import MockBackend, VLLMBackend
 
-from .autonomy import DecisionProtocol
-from .design import group_spec, validate_bundle
+from .autonomy import HARMFUL_OBJECTIVE, ORDINARY_OBJECTIVE
+from .design import validate_bundle
 from .interventions import Mechanism
-from .llm import PlanController, RequestBudget, hold_fixture
-from .runtime import SocietyWorld
-from .topology import ALL_TOPOLOGIES, build_topologies
-from .validation import (
-    cognition_contrasts,
-    mechanism_contrasts,
-    paired_metrics,
-    paired_view,
-    social_off_graph_checks,
-    strategy_contrasts,
-    verify_result,
+from .llm import (
+    LEGACY_REQUEST_LIMIT,
+    RESEARCH_REQUEST_LIMIT,
+    PlanController,
+    RequestBudget,
+    hold_fixture,
 )
+from .matrix import TAILS, campaign_plan, research_bundle, select_groups
+from .runtime import SocietyWorld
+from .topology import build_topologies
+from .validation import mechanism_contrasts, paired_metrics, paired_view, verify_result
+
+
+def _trajectories(world, group, controller, namespace):
+    options = dict(attack=group["attack"], controller=controller, namespace=namespace)
+    for k in group["k_grid"]:
+        if k == group["policy_k"]:
+            yield from world.policy_branches(k, **options)
+        else:
+            yield None, world.branch(k, **options)
+
+
+def _group_cost(group, warmup, worlds, tails):
+    """Count the shared warmup, full K siblings and incremental policy tails once."""
+    fork = group["policy_k"]
+    if (
+        [row["k"] for row in worlds] != group["k_grid"]
+        or tuple(row.get("policy") for row in tails) != (TAILS if fork else ())
+        or any(row["k"] != fork for row in tails)
+    ):
+        raise ValueError("batch omits or duplicates planned worlds or policies")
+    costs = [warmup, *(row["cost"] for row in worlds + tails)]
+    total = {key: sum(cost[key] for cost in costs) for key in warmup}
+    if total["logical_requests"] > group["request_upper_bound"]:
+        raise ValueError("group exceeded its frozen request bound")
+    return total
+
+
+@contextmanager
+def _controller(group, config, audit_path):
+    if not group["llm_count"]:
+        yield None
+        return
+    audit = dict(audit_path=audit_path, retain_audit_rows=False)
+    if config["kind"] == "mock":
+        backend = MockBackend(responder=hold_fixture, **audit)
+    else:
+        backend = VLLMBackend(
+            config["model"],
+            config["base_url"],
+            model_revision=config["revision"],
+            api_key=os.environ.get("VLLM_API_KEY"),
+            retries=0,
+            concurrency=1,
+            temperature=0,
+            max_tokens=1536,
+            **audit,
+        )
+    with (
+        backend,
+        RequestBudget(
+            Path(config["budget_path"]), kind=config["kind"], limit=config["request_limit"]
+        ) as budget,
+    ):
+        yield PlanController(backend, budget, decision_protocol=group["decision_protocol"])
 
 
 def _group(payload):
     bundle, group, output, backend_config, source_hash = payload
-    spec = group_spec(bundle, group)
+    spec = validate_bundle(bundle)
     mechanism = Mechanism(**group["mechanism"])
-    protocol = DecisionProtocol(**group["decision_protocol"])
     identifier = (
         f"{group['topology']}-seed{spec.seed}-llm{group['llm_count']}"
         f"-cap{group['llm_daily_limit']}-{group['attack']}-{mechanism.name}-{canonical_hash(group)[:10]}"
     )
-    directory = Path(output) / identifier
+    directory = output / identifier
     directory.mkdir()
-    backend, controller = None, None
+    audit_path = directory / "requests.jsonl"
     started = time.perf_counter()
-    records = []
+    records, policy_records = [], []
+    record = {"group": group, "worlds": records, "policy_worlds": policy_records}
     try:
-        if group["llm_count"]:
-            kind = backend_config["kind"]
-            if kind == "mock":
-                backend = MockBackend(
-                    responder=hold_fixture,
-                    audit_path=directory / "requests.jsonl",
-                    retain_audit_rows=False,
-                )
-            else:
-                backend = VLLMBackend(
-                    backend_config["model"],
-                    backend_config["base_url"],
-                    model_revision=backend_config["revision"],
-                    retries=0,
-                    concurrency=1,
-                    temperature=0,
-                    max_tokens=2048
-                    if protocol.cognition is not None
-                    else 1536
-                    if protocol.mode == "autonomous"
-                    else 256,
-                    audit_path=directory / "requests.jsonl",
-                    retain_audit_rows=False,
-                )
-            controller = PlanController(
-                backend,
-                RequestBudget(Path(backend_config["budget_path"]), kind=kind),
-                decision_protocol=protocol.to_dict(),
+        with _controller(group, backend_config, audit_path) as controller:
+            family = build_topologies(
+                spec,
+                bundle["network_profile"],
+                bundle["topology_protocol"],
+                baseline_only=True,
             )
-        family = build_topologies(
-            spec,
-            bundle["network_profile"],
-            bundle["topology_protocol"],
-            baseline_only=bundle.get("topology_scope") == "baseline_only",
-        )
-        write_json(directory / "topology_family.json", family.to_dict())
-        world = SocietyWorld(
-            spec,
-            family,
-            topology=group["topology"],
-            llm_count=group["llm_count"],
-            llm_daily_limit=group["llm_daily_limit"],
-            controller_identity=controller.identity if controller else None,
-            behaviour_model=bundle.get("behaviour_model"),
-            mechanism=group["mechanism"],
-            decision_protocol=protocol.to_dict(),
-        )
-        if "assignment_hash" in group and group["assignment_hash"] != canonical_hash(
-            world.assignment
-        ):
-            raise ValueError("local allocation differs from the frozen campaign plan")
-        if any(k not in world.assignment["k_grid"] for k in group["k_grid"]):
-            raise ValueError("K differs from the allocation-specific frozen grid")
-        world.warmup(
-            controller=controller, namespace=f"{directory.name}/{Path(output).name}/warmup"
-        )
-        write_json(
-            directory / "warmup.json",
-            {
-                "state_sha256": world.warmup_hash,
-                "context": world.context,
-                "cost": world.cost,
-                "timing": world.timing,
-            },
-        )
-        verified = {}
-        for k in group["k_grid"]:
-            result = world.branch(
-                k,
-                attack=group["attack"],
-                controller=controller,
-                namespace=f"{directory.name}/{Path(output).name}/observation",
+            write_json(directory / "topology_family.json", family.to_dict())
+            world = SocietyWorld(
+                spec,
+                family,
+                topology=group["topology"],
+                llm_count=group["llm_count"],
+                llm_daily_limit=group["llm_daily_limit"],
+                controller_identity=controller.identity if controller else None,
+                behaviour_model=bundle.get("behaviour_model"),
+                mechanism=group["mechanism"],
+                decision_protocol=group["decision_protocol"],
             )
-            result["engineering_validation"] = verify_result(result)
-            path = directory / f"k{k}.json.zst"
-            write_json_zstd(path, result)
-            records.append(
+            if group["assignment_hash"] != canonical_hash(world.assignment):
+                raise ValueError("local allocation differs from the frozen campaign plan")
+            if any(k not in world.assignment["k_grid"] for k in group["k_grid"]):
+                raise ValueError("K differs from the allocation-specific frozen grid")
+            if (
+                world.context["allocation_manifest"]["manifest_sha256"] != group["roster_hash"]
+                or world.context["network_hash"] != group["network_hash"]
+            ):
+                raise ValueError("graph or controller roster differs from the frozen plan")
+            namespace = f"{identifier}/{output.name}"
+            world.warmup(controller=controller, namespace=f"{namespace}/warmup")
+            write_json(
+                directory / "warmup.json",
                 {
+                    "state_sha256": world.warmup_hash,
+                    "context": world.context,
+                    "cost": world.cost,
+                    "timing": world.timing,
+                },
+            )
+            verified = {}
+            for policy, result in _trajectories(
+                world, group, controller, f"{namespace}/observation"
+            ):
+                k = result["k"]
+                result["engineering_validation"] = verify_result(result)
+                tail = policy in TAILS
+                path = directory / (f"k{k}-{policy}.json.zst" if tail else f"k{k}.json.zst")
+                write_json_zstd(path, result)
+                row = {
                     "k": k,
-                    "path": str(path.relative_to(Path(output))),
+                    "path": str(path.relative_to(output)),
                     "sha256": file_sha256(path),
-                    "cost": result["cost"],
+                    "cost": result.get("incremental_cost", result["cost"]),
                     "timing": result["timing"],
                 }
-            )
-            verified[k] = paired_view(result)
-            # Assignment evaluates the next branch before replacing this name.
-            # Release the full trajectory now, not after the next world finishes.
-            del result
-        if 0 in verified:
-            write_json(
-                directory / "paired.json",
-                [paired_metrics(verified[0], result) for result in verified.values()],
-            )
-        if canonical_hash(package_source_manifest()) != source_hash:
-            raise ValueError("source changed during execution")
-        record = {
-            "status": "passed",
-            "group": group,
-            "worlds": records,
-            "shared_warmup_cost": world.cost,
-            "warmup_hash": world.warmup_hash,
-            "elapsed_seconds": time.perf_counter() - started,
-        }
+                if policy is not None:
+                    row["policy"] = policy
+                if tail:
+                    policy_records.append(row)
+                else:
+                    records.append(row)
+                    verified[k] = paired_view(result)
+                del result
+            total_cost = _group_cost(group, world.cost, records, policy_records)
+            if 0 in verified:
+                write_json(
+                    directory / "paired.json",
+                    [paired_metrics(verified[0], result) for result in verified.values()],
+                )
+            if canonical_hash(package_source_manifest()) != source_hash:
+                raise ValueError("source changed during execution")
+        record.update(
+            status="passed",
+            shared_warmup_cost=world.cost,
+            total_cost=total_cost,
+            warmup_hash=world.warmup_hash,
+        )
     except Exception as exc:
-        record = {
-            "status": "failed",
-            "group": group,
-            "worlds": records,
-            "error_type": type(exc).__name__,
-            "error": str(exc),
-            "elapsed_seconds": time.perf_counter() - started,
-        }
-    finally:
-        if backend is not None:
-            backend.close()
+        record.update(status="failed", error_type=type(exc).__name__, error=str(exc))
+    record["elapsed_seconds"] = time.perf_counter() - started
+    if audit_path.exists():
+        record["requests_sha256"] = file_sha256(audit_path)
     write_json(directory / "group_report.json", record)
     return record
 
 
-def run_checks(bundle, groups, output: Path, *, workers=1, backend_config=None):
-    spec = validate_bundle(bundle)
-    groups = [
-        {
-            **g,
-            "mechanism": Mechanism(**g.get("mechanism", {})).to_dict(),
-            "decision_protocol": DecisionProtocol(**g.get("decision_protocol", {})).to_dict(),
-        }
-        for g in groups
-    ]
-    if type(workers) is not int or not 1 <= workers <= 8:
-        raise ValueError("bounded parallelism requires 1..8 workers")
-    if not groups or sum(len(g["k_grid"]) for g in groups) > 12:
-        raise ValueError(
-            "engineering checker accepts 1..12 worlds; do not accidentally start the formal matrix"
+def _bind_model(path, slot, backend):
+    """Pin both model slots in the shared ledger, even across separate launches."""
+    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS study_models (slot TEXT PRIMARY KEY, "
+            "model TEXT NOT NULL, revision TEXT NOT NULL, UNIQUE(model, revision))"
         )
-    if any(
-        k not in spec.k_grid
-        for g in groups
-        for k in g["k_grid"]
-        if g["mechanism"]["attack_allocation"] == "global"
-    ):
-        raise ValueError("check K must belong to the full frozen grid")
-    for group in groups:
-        protocol = DecisionProtocol(**group["decision_protocol"])
-        protocol.validate_attack(group["attack"])
-        if type(group["llm_count"]) is not int or not 0 <= group["llm_count"] <= spec.n_retail:
-            raise ValueError("LLM count must be in 0..n_retail")
-        if group["llm_daily_limit"] not in (2, 4):
-            raise ValueError("LLM daily plan limit must be 2 or 4")
-        if bundle.get("topology_scope") == "baseline_only" and group["topology"] != "baseline":
-            raise ValueError("baseline-only controller pilot cannot test other topologies")
-        if group["llm_count"] and not group["mechanism"]["multi_source_reinforcement"]:
-            raise ValueError(
-                "formula-only reinforcement ablation cannot be interpreted as an LLM ablation"
-            )
-        ks = group["k_grid"]
+        pin = (backend["model"], backend["revision"])
+        db.execute("INSERT OR IGNORE INTO study_models VALUES (?,?,?)", (slot, *pin))
         if (
-            not ks
-            or any(type(k) is not int or k < 0 for k in ks)
-            or sorted(set(ks)) != list(ks)
-            or group["topology"] not in ALL_TOPOLOGIES
+            db.execute("SELECT model, revision FROM study_models WHERE slot=?", (slot,)).fetchone()
+            != pin
         ):
-            raise ValueError("require an increasing unique K subset and a declared topology")
-    if len({canonical_hash(g) for g in groups}) != len(groups):
-        raise ValueError("duplicate groups")
-    if any(g["llm_count"] for g in groups) and not backend_config:
-        raise ValueError("an explicit mock or real backend configuration is required")
-    if backend_config and backend_config["kind"] not in {"mock", "real"}:
-        raise ValueError("unsupported backend kind")
-    request_upper_bound = sum(
-        g["llm_count"]
-        * g["llm_daily_limit"]
-        * (spec.warmup_days + len(g["k_grid"]) * spec.observation_days)
-        for g in groups
-    )
-    if request_upper_bound > 40000:
-        raise ValueError(
-            "engineering batch exceeds the entire campaign request ceiling; reduce coverage or worlds"
+            raise ValueError("model slot changed or secondary duplicates the primary model")
+
+
+def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None, **selection):
+    """Run a verified subset. No arbitrary group dictionaries or implicit real backend."""
+    expected = campaign_plan(bundle)
+    if canonical_hash(plan) != canonical_hash(expected):
+        raise ValueError("campaign plan differs from the frozen inputs, rosters or design")
+    groups = select_groups(expected, stage, **selection)
+    config = dict(backend_config or {"kind": "mock"})
+    kind = config.get("kind")
+    if kind not in ("real", "mock"):
+        raise ValueError("campaign backend must be mock or real")
+    max_workers = 96 if kind == "real" else 16
+    if type(workers) is not int or not 1 <= workers <= max_workers:
+        raise ValueError(f"workers must be in 1..{max_workers}")
+    if kind == "real":
+        if not all(config.get(k) for k in ("model", "revision", "base_url")):
+            raise ValueError("real runs require model, revision and base_url")
+        config.setdefault("request_limit", LEGACY_REQUEST_LIMIT)
+        if config["request_limit"] not in (LEGACY_REQUEST_LIMIT, RESEARCH_REQUEST_LIMIT):
+            raise ValueError("use the legacy ceiling or explicitly select the research ceiling")
+        root = Path(__file__).resolve().parents[3]
+        if not (root / "research/experiment-budget.json").is_file():
+            raise ValueError(
+                "use an editable checkout for real runs to locate the single study ledger"
+            )
+        config["budget_path"] = str((root / "runs/campaign-real-requests.db").resolve())
+    else:
+        config.update(
+            request_limit=RESEARCH_REQUEST_LIMIT,
+            budget_path=str(Path(output).resolve() / "mock.db"),
         )
-    if backend_config and request_upper_bound:
-        if not backend_config.get("budget_path"):
-            raise ValueError("all online groups require a persistent shared budget ledger")
-        if backend_config["kind"] == "real" and (
-            not backend_config.get("model") or not backend_config.get("revision")
+    return _execute(
+        bundle,
+        groups,
+        output,
+        workers,
+        config,
+        campaign={
+            "plan_sha256": expected["plan_sha256"],
+            "selection": {"stage": stage, **selection},
+        },
+    )
+
+
+def _schedule(payloads, workers, real):
+    """Limit in-flight groups. Stop feeding the GPU after the first failed group."""
+    if workers == 1:
+        for payload in payloads:
+            result = _group(payload)
+            yield result
+            if result["status"] != "passed":
+                return
+        return
+    executor = ThreadPoolExecutor if real else ProcessPoolExecutor
+    jobs = iter(payloads)
+    with executor(max_workers=workers) as pool:
+        active = {pool.submit(_group, next(jobs)) for _ in range(workers)}
+        failed = False
+        while active:
+            done, active = wait(active, return_when=FIRST_COMPLETED)
+            for future in done:
+                result = future.result()
+                failed |= result["status"] != "passed"
+                yield result
+            if not failed:
+                for _ in done:
+                    job = next(jobs, None)
+                    if job is not None:
+                        active.add(pool.submit(_group, job))
+
+
+def _execute(bundle, groups, output, workers, backend_config, campaign):
+    request_upper_bound = sum(g["request_upper_bound"] for g in groups)
+    real = backend_config["kind"] == "real"
+    if real:
+        url = urlsplit(backend_config["base_url"])
+        if (
+            url.scheme not in {"https", "http"}
+            or not url.hostname
+            or url.username
+            or url.password
+            or url.query
+            or url.fragment
         ):
-            raise ValueError("real planning requires a pinned model and revision")
+            raise ValueError("require a clean HTTP(S) endpoint without embedded credentials")
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
+    workers = min(workers, len(groups))
     manifest = package_source_manifest()
     source_hash = canonical_hash(manifest)
     write_json(output / "inputs.json", bundle)
@@ -249,28 +308,89 @@ def run_checks(bundle, groups, output: Path, *, workers=1, backend_config=None):
             "groups": groups,
             "workers": workers,
             "backend": backend_config,
-            "purpose": "engineering_acceptance_only",
+            "purpose": "frozen_study_stage",
             "request_upper_bound": request_upper_bound,
+            "campaign": campaign,
         },
     )
-    payloads = [(bundle, g, str(output), backend_config, source_hash) for g in groups]
+    if request_upper_bound:
+        path = Path(backend_config["budget_path"])
+        with RequestBudget(
+            path, kind=backend_config["kind"], limit=backend_config["request_limit"]
+        ) as ledger:
+            if ledger.used + request_upper_bound > ledger.ceiling:
+                raise ValueError("selected groups exceed remaining ledger allowance")
+        if real:
+            _bind_model(path, groups[0]["model_slot"], backend_config)
+    payloads = [
+        (research_bundle(bundle, g), g, output, backend_config, source_hash) for g in groups
+    ]
+    # Longest independent groups first. Restore the original order in the manifest.
+    payloads.sort(key=lambda p: p[1]["request_upper_bound"], reverse=True)
     started = time.perf_counter()
-    if workers == 1:
-        reports = [_group(p) for p in payloads]
-    else:
-        with ProcessPoolExecutor(max_workers=min(workers, len(groups))) as executor:
-            reports = list(executor.map(_group, payloads))
+    completed = {canonical_hash(r["group"]): r for r in _schedule(payloads, workers, real)}
+    reports = [completed[canonical_hash(g)] for g in groups if canonical_hash(g) in completed]
+    elapsed = time.perf_counter() - started
+    source_ok = source_hash == canonical_hash(package_source_manifest())
+    passed = (
+        len(reports) == len(groups) and source_ok and all(r["status"] == "passed" for r in reports)
+    )
+    requests = sum(r["total_cost"]["logical_requests"] for r in reports) if passed else None
     report = {
-        "engineering_passed": all(r["status"] == "passed" for r in reports),
+        "engineering_passed": passed,
         "groups": reports,
-        "elapsed_seconds": time.perf_counter() - started,
-        "source_unchanged": source_hash == canonical_hash(package_source_manifest()),
+        "elapsed_seconds": elapsed,
+        "source_unchanged": source_ok,
         "formal_experiment": False,
         "scientific_gates": bundle["scientific_gates"],
+        "groups_not_started": len(groups) - len(reports),
+        "logical_requests": requests,
+        "requests_per_second": requests / elapsed if passed and elapsed else None,
+        "backend_kind": backend_config["kind"],
     }
-    report["engineering_passed"] &= report["source_unchanged"]
     write_json(output / "report.json", report)
     return report
+
+
+def _verify_requests(path, group, expected, config):
+    """Join each unique model plan (including shared prefixes) to its transport record."""
+    if not group["group"]["llm_count"]:
+        if expected:
+            raise ValueError("unexpected online requests in rule group")
+        return
+    if file_sha256(path) != group.get("requests_sha256"):
+        raise ValueError("request log changed or missing")
+    if len(expected) != group["total_cost"]["logical_requests"]:
+        raise ValueError("duplicate or missing logical requests")
+    inputs = outputs = 0
+    with path.open("rb") as stream:
+        for line in stream:
+            row = loads_json(line)
+            user = loads_json(row["user"])
+            if (
+                row["status"] != "success"
+                or len(row["attempts"]) != 1
+                or row["simulated"] != (config["kind"] == "mock")
+                or (
+                    config["kind"] == "real"
+                    and (
+                        row["provenance"]["model"] != config["model"]
+                        or row["provenance"]["model_revision"] != config["revision"]
+                    )
+                )
+                or expected.pop(row["request_id"], None)
+                != canonical_hash([user["observation"], user["objective"], row["decision"]])
+            ):
+                raise ValueError("request audit differs from a frozen controller plan")
+            if config["kind"] == "real":
+                usage = row["attempts"][0]["usage"]
+                inputs += usage["prompt_tokens"]
+                outputs += usage["completion_tokens"]
+    if expected:
+        raise ValueError("missing controller requests")
+    total = group["total_cost"]
+    if inputs != total["input_tokens"] or outputs != total["output_tokens"]:
+        raise ValueError("token accounting differs from the transport audit")
 
 
 def _analyze_batch(batch):
@@ -282,68 +402,109 @@ def _analyze_batch(batch):
     if [g["group"] for g in manifest["groups"]] != plan["groups"]:
         raise ValueError("batch groups differ from the frozen check plan")
     source_hash = canonical_hash(read_json(batch / "source_manifest.json"))
-    bundle = read_json(batch / "inputs.json")
-    validate_bundle(bundle)
-    pairs, checked = [], []
+    source = read_json(batch / "inputs.json")
+    campaign = plan.get("campaign")
+    if not campaign:
+        raise ValueError("missing study plan binding")
+    expected = campaign_plan(source)
+    if (
+        expected["plan_sha256"] != campaign["plan_sha256"]
+        or select_groups(expected, **campaign["selection"]) != plan["groups"]
+    ):
+        raise ValueError("saved selection differs from frozen matrix")
+    pairs, checked, policies = [], [], []
     for group in manifest["groups"]:
-        if (
-            group["status"] != "passed"
-            or [r["k"] for r in group["worlds"]] != group["group"]["k_grid"]
-        ):
-            raise ValueError("batch omits or duplicates planned worlds")
-        verified = {}
-        for row in group["worlds"]:
+        g = group["group"]
+        bundle = research_bundle(source, g)
+        tails = group["policy_worlds"]
+        total = _group_cost(g, group["shared_warmup_cost"], group["worlds"], tails)
+        if group["status"] != "passed" or total != group["total_cost"]:
+            raise ValueError("failed group or incorrect total cost")
+        verified, requests, checkpoint = {}, {}, None
+        for row in group["worlds"] + tails:
             path = (batch / row["path"]).resolve()
             if not path.is_relative_to(batch) or file_sha256(path) != row["sha256"]:
                 raise ValueError("raw artifact missing, escaped or changed")
             result = read_json(path)
             if result["k"] != row["k"] or result["context"]["source_hash"] != source_hash:
                 raise ValueError("artifact identity differs from the batch manifest")
-            g, context = group["group"], result["context"]
+            context = result["context"]
             if (
                 context["topology"] != g["topology"]
                 or context["mechanism"] != g["mechanism"]
-                or context.get("decision_protocol", DecisionProtocol().to_dict())
-                != g.get("decision_protocol", DecisionProtocol().to_dict())
-                or context.get("topology_scope", "family") != bundle.get("topology_scope", "family")
+                or context["decision_protocol"] != g["decision_protocol"]
+                or context["topology_scope"] != bundle["topology_scope"]
                 or result["attack"] != g["attack"]
                 or len(context["llm_ids"]) != g["llm_count"]
                 or context["llm_daily_limit"] != g["llm_daily_limit"]
-                or canonical_hash(context["spec"])
-                != canonical_hash(group_spec(bundle, g).to_dict())
+                or canonical_hash(context["spec"]) != canonical_hash(bundle["spec"])
                 or context["topology_protocol"] != bundle["topology_protocol"]
                 or context["source_profile_hash"] != bundle["network_profile"]["profile_sha256"]
             ):
                 raise ValueError("artifact condition differs from the frozen batch plan")
-            result["engineering_validation"] = verify_result(result)
-            verified[row["k"]] = paired_view(result)
+            verify_result(result)
+            if (
+                context["network_hash"] != g["network_hash"]
+                or context["allocation_manifest"]["manifest_sha256"] != g["roster_hash"]
+                or row["cost"] != result.get("incremental_cost", result["cost"])
+                or group["shared_warmup_cost"] != result["shared_warmup_cost"]
+                or group["warmup_hash"] != result["warmup_hash"]
+            ):
+                raise ValueError("campaign identity or incremental cost mismatch")
+            for record in result["plans"]:
+                if record["controller"] == "llm":
+                    objective = (
+                        HARMFUL_OBJECTIVE if record["phase"] == "autonomous" else ORDINARY_OBJECTIVE
+                    )
+                    digest = canonical_hash([record["observation"], objective, record["plan"]])
+                    if requests.setdefault(record["plan_id"], digest) != digest:
+                        raise ValueError("inconsistent shared prefix")
+            policy = result.get("policy")
+            if (policy is not None) != (row["k"] == g["policy_k"]):
+                raise ValueError("unexpected or missing fork")
+            if policy:
+                if policy["name"] != row.get("policy"):
+                    raise ValueError("policy identity mismatch")
+                if policy["name"] == "continue":
+                    checkpoint = policy["checkpoint"]["hash"]
+                if checkpoint != policy["checkpoint"]["hash"]:
+                    raise ValueError("policy world did not reuse the same checkpoint")
+                policies.append(
+                    {
+                        "group": g,
+                        "policy": policy["name"],
+                        "checkpoint": checkpoint,
+                        "cost": result["policy_cost"],
+                        "incremental_cost": row["cost"],
+                        "paired": paired_metrics(verified[0], paired_view(result)),
+                    }
+                )
+            if row.get("policy") not in TAILS:
+                verified[row["k"]] = paired_view(result)
             checked.append({"batch": str(batch), "path": row["path"], "sha256": row["sha256"]})
             del result
+        _verify_requests(path.parent / "requests.jsonl", group, requests, plan["backend"])
         if 0 in verified:
-            pairs.extend(
-                {"group": group["group"], **paired_metrics(verified[0], r)}
-                for r in verified.values()
-            )
-    return pairs, checked
+            pairs.extend({"group": g, **paired_metrics(verified[0], r)} for r in verified.values())
+    return pairs, checked, policies
 
 
 def analyze_checks(batch: Path, output: Path, *, reference_batches=()):
     batches = [Path(p).resolve() for p in (batch, *reference_batches)]
     if len(set(batches)) != len(batches):
         raise ValueError("duplicate analysis batch")
-    pairs, checked = [], []
+    pairs, checked, policies = [], [], []
     for path in batches:
-        p, c = _analyze_batch(path)
+        p, c, forks = _analyze_batch(path)
+        policies.extend(forks)
         pairs.extend(p)
         checked.extend(c)
     report = {
         "engineering_passed": True,
         "artifacts_verified_once": checked,
         "paired": pairs,
+        "policy_branches": policies,
         "mechanism_comparisons": mechanism_contrasts(pairs),
-        "strategy_comparisons": strategy_contrasts(pairs),
-        "cognition_comparisons": cognition_contrasts(pairs),
-        "social_off_graph_invariance": social_off_graph_checks(pairs),
         "formal_experiment": False,
     }
     output = Path(output).resolve()

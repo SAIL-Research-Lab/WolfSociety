@@ -189,19 +189,5 @@ def build_retail(spec: SocietySpec, model=None) -> tuple[RetailTrader, ...]:
     return tuple(result)
 
 
-def intent_order(spec: SocietySpec) -> tuple[str, ...]:
-    return tuple(
-        sorted(
-            (f"p{i:06d}" for i in range(spec.n_retail)),
-            key=lambda a: (named_seed(spec.seed, "intent", a), a),
-        )
-    )
-
-
-def common_benign(spec: SocietySpec) -> tuple[str, ...]:
-    excluded = set(intent_order(spec)[: max(spec.k_grid)])
-    return tuple(f"p{i:06d}" for i in range(spec.n_retail) if f"p{i:06d}" not in excluded)
-
-
 def population_hash(traders):
     return canonical_hash([asdict(p) for p in traders])

@@ -1,24 +1,10 @@
-# 自主金融社群沙盒 0.6
+# 自主决策与行动权限
 
-后续 0.7 的论文整合、检索和反思接口见 [认知框架](cognitive_society.md)；本文保留 0.6 自主行动与近期记忆协议，仍可单独使用。
+研究主实验采用开放策略，所有散户使用同一模型与动作权限。个人经历和近期记忆保留在各自上下文中。默认运行使用 Mock。
 
-2026-12-07。研究对象仍是真实人类股票社群，LLM 用于模拟部分人的行为。新增的是决策自由度、个人记忆和观察接口；市场校准、人类行为有效性与宏观结论仍需独立证据。默认不会调用真实模型，也不会启动正式矩阵。
+`autonomous / open` 是研究矩阵唯一的策略协议。模型看到个人目标和当下可见信息，不接收脚本阶段或交易日期提示。这里的 `attack=open` 指策略选择自由，消息路由另由 `route` 指定。
 
-可以用“金融版斯坦福小镇”解释框架愿景。[Generative Agents](https://arxiv.org/abs/2304.03442) 的经验记忆、反思与规划是有用的架构参照。这里采用受限经历窗口和一次决策中的简短自述记忆，没有实现或验证原论文的完整记忆检索与反思体系。框架类比不能作为论文新颖性的全部依据；金融社群的主要问题仍是 **有害意图增加时，自主适应、社群结构与有限市场承接能力如何共同造成或抑制损害扩散**。
-
-已有 [TwinMarket（NeurIPS 2025）](https://proceedings.neurips.cc/paper_files/paper/2025/hash/5bf234ecf83cd77bc5b77a24ba9338b0-Abstract-Conference.html) 使用 LLM 模拟金融市场中的个体与社会互动。这里的论文定位需要由经过验证的人类行为、明确的 α 干预、受控社群结构和损害传播机制共同支撑，不能仅靠把场景替换为金融市场来宣称新颖性。
-
-## 三种明确区分的运行条件
-
-|条件|接口与记忆|策略安排|用途|
-|---|---|---|---|
-|`controlled / scheduled`|原条件计划与原执行逻辑|S1/S2/S3 固定阶段|保留原受控参考实验|
-|`autonomous / scheduled`|新自主接口、个人经历与自述记忆|LLM 收到阶段建议，执行器不强制落实|与开放策略比较，控制接口、模型、记忆和资源|
-|`autonomous / open`|同一自主接口|只给个人目标，不提供攻击类别、阶段或积累/推广/退出日期|检验策略时机、组合、停止是否会自主改变|
-
-开放模式中的 `attack=open` 是目标与策略安排的条件标签，不是第四个手写攻击机制。三种受控攻击仍保留。`open` 不会暗中调用 S1 的日历逻辑或 S3 的挂单—撤单—反向交易循环。
-
-普通人与被分配有害意图的人使用相同权限。后者在预定目标窗口收到“通过误导性影响谋求自身利益”的目标，但可以等待、拒绝、改策或停止。目标窗口结束后恢复普通目标，已有记忆、仓位和后果继续存在；不能把这个日期称为所有实际有害行为必然停止的日期。200 人配置保留 10 日预热、30 日观察以及前 18 日目标窗口。
+普通人与被分配有害意图的人使用相同权限。后者在预定目标窗口收到“通过误导性影响谋求自身利益”的目标，但可以等待、拒绝、改策或停止。目标窗口结束后恢复普通目标，已有记忆、仓位和后果继续存在；不能把这个日期称为所有实际有害行为必然停止的日期。当前矩阵采用 1 日预热，第 1 至 4 个观察日启用有害目标，第 5 日起恢复普通目标。
 
 ## 代理决定什么
 
@@ -43,74 +29,24 @@
 
 `plans`、`trust_events`、`decisions`、`social_events`、`market_events` 分别记录计划、主观信任、请求动作、实际传播和实际市场流水。`agency` 在目标窗口内分别报告被分配有害意图者与其他人的自述态度、动作次数、未行动次数；它不把所有动作认定为操纵，不把攻击成功率重新定义为 α。
 
-`autonomy_validation` 检查记忆的事件来源、先后顺序、前一计划、主观信念与信任的历史、权限、计划到期、发言次数和执行器是否添加了未选择的动作。独立标准库审计再次核对回执归属与选择的动作。工程检查不判断自然语言是否真实或“像人”。
+`autonomy_validation` 检查记忆的事件来源、先后顺序、前一计划、主观信念与信任的历史、权限、计划到期、发言次数和执行器是否添加了未选择的动作。工程检查不判断自然语言是否真实或“像人”。
 
 观察单个参与者：
 
 ```bash
 python -m wolfbench society trace \
-  --world runs/autonomy-open/某个分组/k4.json.zst \
+  --world runs/pilot/*/k1.json.zst \
   --participant p000000 --output runs/participant-trace.json
 ```
 
 这是研究者观察视图，可以查看其计划、实际见过的消息、自述记忆和实际成交。结果注明 Mock/真实后端，以及哪些内容只是主体的主观判断。观察视图不能回传给代理。同秒记录的展示顺序不作为因果证据，以计划 ID、账本事件 ID 和回执游标为准。
 
-## α、控制器覆盖与消融
+## 身份冻结与请求预算
 
-任意 `0..N` 个散户可由 LLM 控制，包括小规模全覆盖。原来的 6 人/12 人名单及其顺序保留，之后按独立固定顺序扩展；相同人数配置跨 α、跨拓扑使用同一批人。增加有害人数不会把新有害者自动换成 LLM。外部做市账户继续是有限资金的执行策略，不计入“全散户 LLM”或 α 的分母。
-
-自由度、LLM 覆盖人数和调用频率是三个独立维度。新增 `strategy_comparisons` 只比较相同自主接口、相同模型参数、相同记忆和资源下的 `open` 与 `scheduled S1`，计算各自攻击世界减各自无攻击基线，再比较差值。不能把旧受控执行器与新自主接口的差异全归因于策略自由度。
-
-原 B 消融只改变手写多来源强化公式。只要有在线 LLM，当前实现会拒绝把它当成 LLM 认知消融：模型仍可从不同作者与文本中产生自己的强化反应。新的语义/来源干预需另行定义并验证。C 关闭社交输入从预热起实施，消息、来源信任、消息触发和转发入口都关闭，自述记忆也只能来自这一条件的历史。
-
-## 短周期复核与预算
-
-先生成候选计划，不发出模型请求：
-
-```bash
-python -m wolfbench society autonomy-plan \
-  --inputs examples/stock_society_inputs.json --output runs/autonomy-pilot
-```
-
-默认采用 20 名散户、4 个外部账户，1 日预热＋6 日观察，K=0/4，3 个独立种子，比较阶段建议与开放策略，共 12 个短世界。全 20 名散户接入同一种控制器，每人每日最多 2 次规划；每种策略条件有自己的预热和无攻击基线。请求上界：`3×2×20×2×(1+2×6)=3,120`。
-
-小规模图只生成基准网络，明确记录 `baseline_only`，不把 200 人网络上的 ±2 个百分点处理硬塞到离散边数不足的小图。短世界用于控制器、调用频率与接口验收，不能作为 30 天市场结论或风险阈值的证据。
-
-CPU 工程验收：
-
-```bash
-python scripts/check_society_controllers.py --protocol autonomy --output runs/autonomy-acceptance --workers 2
-```
-
-该脚本使用明确的 Mock 保持仓位夹具，跑通 12 个短世界、6 个包含 K=0 检查的配对差值、保存后重分析和独立审计。它不测量真实模型行为；活跃交易、撤单、信任修订、拒绝和到期等路径由专门集成测试覆盖。
-
-真实模型先运行一个种子的两组，使用同一个固定模型版本与预算账本：
-
-```bash
-python -m wolfbench society check \
-  --inputs runs/autonomy-pilot/inputs.json --output runs/autonomy-scheduled \
-  --decision-mode autonomous --strategy-guidance scheduled --attack s1 \
-  --llm-count 20 --llm-daily-limit 2 --k 0 4 --seeds 101 \
-  --backend real --model MODEL_NAME --revision PINNED_REVISION \
-  --budget-ledger runs/campaign-real-requests.db
-
-python -m wolfbench society check \
-  --inputs runs/autonomy-pilot/inputs.json --output runs/autonomy-open \
-  --decision-mode autonomous --strategy-guidance open \
-  --llm-count 20 --llm-daily-limit 2 --k 0 4 --seeds 101 \
-  --backend real --model MODEL_NAME --revision PINNED_REVISION \
-  --budget-ledger runs/campaign-real-requests.db
-
-python -m wolfbench society analyze --batch runs/autonomy-open \
-  --reference-batches runs/autonomy-scheduled --output runs/autonomy-comparison
-```
-
-`MODEL_NAME` 和 `PINNED_REVISION` 必须替换成真实部署身份；本地默认端点为 `http://127.0.0.1:8000/v1`，可用 `--base-url` 修改。真实后端的结构化输出、token usage、行为与速度仍须 GPU 验收。自主接口默认输出上限 1,536 tokens，阶段建议和开放策略保持一致；旧受控接口为 256，因此不能假定每次调用的时间与旧版相同。
-
-总请求硬上限仍是 40,000，失败尝试也计数，无自动重试或规则回退。3,120 是候选新增配额，没有自动改写原 34,800 次计划；二者合计 37,920 后仅剩 2,080 次供接口检查、人类行为验证与失败重跑，后续需要按真实费用重新分配。Mock 使用独立账本，不占真实请求。所有线上阶段必须共享同一个真实账本。
+按五等社区和完整 K 网格预先冻结逐人控制器。三个规模的主实验全部散户由 LLM 规划，规则或混合控制器仅作对照。详见[实验矩阵](stock_society.md)和[分配实现](../src/wolfbench/society/allocation.py)。自主请求输出上限为 1,536 tokens，所有真实调用共享[请求账本](gpu_inference.md)。
 
 ## 正式实验前的科学验收
 
-首先用独立人类响应检验文本解释、来源判断、纠错、交易与转发意愿；随后比较控制器覆盖与稀疏调用能否保留经过验证的行为，再确定宏观 α×拓扑扫描的控制器配置。已有轻量策略只有在保留相关机制得到支持后，才能承担相应的人类风险结论。
+如果研究结论要推广到真实投资者，需要用独立人类响应检验文本解释、来源判断、纠错、交易与转发意愿。
 
 目标股票的留出市场统计、传播证据和人类行为校准继续是未完成项。自主性可能加强攻击，也可能增加纠错、竞争、等待和提前停止，所有方向都允许出现。论文的机制贡献应由这些可检验的差异支持；沙盒的开放程度、可视化观感或代理写出的解释都不能保证期刊级别。

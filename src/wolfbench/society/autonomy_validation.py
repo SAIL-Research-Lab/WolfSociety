@@ -8,33 +8,25 @@ from collections import Counter, defaultdict
 
 from wolfbench.artifacts import canonical_hash
 
-from .autonomy import AutonomousPlan, CognitivePlan, private_experiences, validate_autonomous_plan
-from .cognition import CognitionConfig, ExperienceMemory
+from .autonomy import AutonomousPlan, private_experiences, validate_autonomous_plan
 
 
-def verify_autonomy(result, spec, traders, protocol, mechanism, deliveries):
+def verify_autonomy(result, spec, traders, protocol, deliveries):
     events = result["market_events"]
     index, order_owners = 0, {}
     receipts, prior, notes = defaultdict(list), {}, defaultdict(list)
     trusts, delivery_offsets = defaultdict(dict), defaultdict(int)
     received = defaultdict(list)
-    delivered_content = defaultdict(list)
-    cognition = defaultdict(ExperienceMemory)
-    cognitive_offsets = defaultdict(int)
-    config = CognitionConfig(**protocol.cognition) if protocol.cognition is not None else None
     for (owner, tick), messages in sorted(deliveries.items(), key=lambda item: item[0][1]):
         received[owner].extend((tick, m["author"]) for m in messages)
-        delivered_content[owner].extend(
-            (tick, {k: v for k, v in m.items() if k != "event"}) for m in messages
-        )
     expected_trust_events = []
     plans = {}
     llms = set(result["context"]["llm_ids"])
     for record in result["plans"]:
         owner, tick = record["owner"], record["tick"]
         obs = record["observation"]
-        plan = (CognitivePlan if config else AutonomousPlan)(**record["plan"])
-        validate_autonomous_plan(plan, obs, social_information=mechanism.social_information)
+        plan = AutonomousPlan(**record["plan"])
+        validate_autonomous_plan(plan, obs)
         if obs["session_close_tick"] != spec.session(record["day"])[1]:
             raise ValueError("autonomous plan has a false session boundary")
         expected_permissions = {
@@ -59,8 +51,6 @@ def verify_autonomy(result, spec, traders, protocol, mechanism, deliveries):
             for recipient, receipt in private_experiences(event, order_owners):
                 receipts[recipient].append(receipt)
                 receipts[recipient] = receipts[recipient][-protocol.memory_events :]
-                if config:
-                    cognition[recipient].receipt(receipt, config)
             index += 1
         if index < len(events) and events[index]["timestamp"] < tick:
             raise ValueError("experience cursor omits already public ledger time")
@@ -77,22 +67,10 @@ def verify_autonomy(result, spec, traders, protocol, mechanism, deliveries):
         }
         if obs["subjective_belief"] != expected_belief:
             raise ValueError("subjective belief was not authored by the preceding plan")
-        if config:
-            pending = delivered_content[owner] if mechanism.social_information else []
-            j = cognitive_offsets[owner]
-            while j < len(pending) and pending[j][0] <= tick:
-                seen_at, message = pending[j]
-                cognition[owner].message(message, seen_at, config)
-                j += 1
-            cognitive_offsets[owner] = j
-            expected = cognition[owner].observe_for_plan(obs, config)
-            if canonical_hash(obs.get("cognition")) != canonical_hash(expected):
-                raise ValueError("cognition differs from causal own experience and accepted plans")
-            cognition[owner].accept(plan, obs, config)
         if owner in llms:
             if obs["social_belief"] != 0:
                 raise ValueError("autonomous LLM received a handcrafted social score")
-            pending = received[owner] if mechanism.social_information else []
+            pending = received[owner]
             j = delivery_offsets[owner]
             while j < len(pending) and pending[j][0] <= tick:
                 trusts[owner].setdefault(pending[j][1], 0.5)
@@ -191,17 +169,6 @@ def verify_autonomy(result, spec, traders, protocol, mechanism, deliveries):
     if any(count > 1 for count in posts_per_plan.values()):
         raise ValueError("autonomous plan posted more than once")
     return {
-        **(
-            {
-                "cognition_provenance_checked": True,
-                "reflections": sum(
-                    bool(r["plan"]["reflection"]["summary"]) for r in result["plans"]
-                ),
-                "reflection_truth_or_human_validity_checked": False,
-            }
-            if config
-            else {}
-        ),
         "own_receipts_checked": True,
         "authored_memory_checked": True,
         "subjective_trust_checked": True,

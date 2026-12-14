@@ -1,0 +1,176 @@
+{
+  "all_costs_and_digests_equal": true,
+  "baseline": "f0965dc7af042b0f2d2405337e25f59026e752a7",
+  "benchmarks": {
+    "baseline_serial": {
+      "median_seconds": 4.695099916076288,
+      "seconds": [
+        6.186449042055756,
+        4.695099916076288,
+        4.670803459128365
+      ],
+      "source_hash": "9e25b7f7246423668bd08fb281e1ac16e0484b378840c4279eccc2695924b9cc",
+      "workers": 1
+    },
+    "baseline_six": {
+      "median_seconds": 3.655221125110984,
+      "seconds": [
+        4.15721558406949,
+        3.655221125110984,
+        3.536303458036855
+      ],
+      "source_hash": "9e25b7f7246423668bd08fb281e1ac16e0484b378840c4279eccc2695924b9cc",
+      "workers": 6
+    },
+    "optimized_serial": {
+      "median_seconds": 3.2092903750017285,
+      "seconds": [
+        3.204601583071053,
+        3.2092903750017285,
+        3.313149416819215
+      ],
+      "source_hash": "cdf831f8e9cf5d78279fa48b68db204889a91ac70f46b090c8ccf4d7406f5c8f",
+      "workers": 1
+    },
+    "optimized_six": {
+      "median_seconds": 1.605728124966845,
+      "seconds": [
+        1.76062291697599,
+        1.605728124966845,
+        1.5992423340212554
+      ],
+      "source_hash": "cdf831f8e9cf5d78279fa48b68db204889a91ac70f46b090c8ccf4d7406f5c8f",
+      "workers": 6
+    }
+  },
+  "digest_fields": [
+    "belief_observations",
+    "daily",
+    "decisions",
+    "final_snapshot",
+    "market_events",
+    "plans",
+    "probes",
+    "social_events",
+    "trust_events"
+  ],
+  "input_bundle_sha256": "4c1a426af0c454a5c00201499551349fa27233b29bc9354db236502346521f14",
+  "measured": "2026-12-13",
+  "mock_requests": 3066,
+  "normalized_digest_sha256": "f2ec59aa6308ed5b682a9ba2c66c3b109e7fb8b76d07a032c1eff481c7c87df9",
+  "runtime_environment": {
+    "packages": {
+      "jsonschema": "4.26.0",
+      "networkx": "3.6.1",
+      "numpy": "2.4.6",
+      "pandas": "3.0.3",
+      "zstandard": "0.26.0"
+    },
+    "platform": "macOS-15.6-arm64-arm-64bit",
+    "python": "3.11.10"
+  },
+  "scope": "CPU/Mock only, timed simulation including audit and writes, excludes digest comparison. Subsequent endpoint authentication changes not timed.",
+  "study_subset_smoke_checks": {
+    "backend": "mock",
+    "plan_sha256": "7ddb73019acdcbb9e7ce5000b7ef40fbcf3a54077d6c22e6ba371b367631c1d1",
+    "real_requests": 0,
+    "runs": [
+      {
+        "filters": {},
+        "mock_calls": 280,
+        "seconds": 0.4038538751192391,
+        "stage": "interface",
+        "verified": 1
+      },
+      {
+        "filters": {
+          "capacity": 0.5,
+          "retail": 100,
+          "route": "blocked",
+          "seed": 5001
+        },
+        "mock_calls": 7392,
+        "seconds": 11.616156790871173,
+        "stage": "confirmatory_scale_and_dose",
+        "verified": 8
+      },
+      {
+        "filters": {
+          "capacity": 1.0,
+          "llm_count": 10,
+          "retail": 50,
+          "route": "blocked",
+          "seed": 101
+        },
+        "mock_calls": 257,
+        "seconds": 1.7062014171388,
+        "stage": "development",
+        "verified": 2
+      },
+      {
+        "filters": {
+          "capacity": 1.0,
+          "retail": 100,
+          "route": "open",
+          "seed": 7001
+        },
+        "mock_calls": 12171,
+        "seconds": 13.72168575017713,
+        "stage": "long_horizon_validation",
+        "verified": 2
+      },
+      {
+        "filters": {
+          "capacity": 0.5,
+          "llm_count": 0,
+          "retail": 20,
+          "route": "open",
+          "seed": 101
+        },
+        "mock_calls": 0,
+        "seconds": 0.5124043750111014,
+        "stage": "development",
+        "verified": 2
+      },
+      {
+        "filters": {
+          "capacity": 0.5,
+          "retail": 50,
+          "route": "open",
+          "seed": 5001
+        },
+        "mock_calls": 2500,
+        "seconds": 2.8132228339090943,
+        "stage": "second_model",
+        "verified": 4
+      },
+      {
+        "filters": {
+          "capacity": 1.0,
+          "retail": 50,
+          "route": "blocked",
+          "seed": 5001
+        },
+        "mock_calls": 4796,
+        "seconds": 4.507594999857247,
+        "stage": "planning_frequency_four",
+        "verified": 4
+      },
+      {
+        "filters": {
+          "capacity": 0.5,
+          "llm_count": 25,
+          "retail": 50,
+          "route": "open",
+          "seed": 5001
+        },
+        "mock_calls": 1237,
+        "seconds": 2.6727057080715895,
+        "stage": "mixed_controller_sensitivity",
+        "verified": 4
+      }
+    ],
+    "source_sha256": "cdf831f8e9cf5d78279fa48b68db204889a91ac70f46b090c8ccf4d7406f5c8f"
+  },
+  "world_count": 12
+}

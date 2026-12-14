@@ -20,6 +20,7 @@ Environment:
   HOST=127.0.0.1 PORT=8000   Serving endpoint
   MAX_MODEL_LEN=8192        Prompt plus output budget
   MAX_NUM_SEQS=256          Active sequences per DP rank, not population size
+  MAX_NUM_BATCHED_TOKENS    Optional prefill/decode token budget; benchmark before tuning
   GPU_MEMORY_UTILIZATION=.9 DTYPE=auto SERVER_SEED=0
   PREFIX_CACHING=1 CHUNKED_PREFILL=1
   VLLM_BATCH_INVARIANT=1    Scheduling invariance (supported models/hardware only)
@@ -65,6 +66,14 @@ cmd=("$VLLM_BIN" serve "$MODEL"
   --generation-config vllm
   --enable-request-id-headers
   --structured-outputs-config.backend "${STRUCTURED_OUTPUT_BACKEND:-xgrammar}")
+
+if [[ -n ${MAX_NUM_BATCHED_TOKENS:-} ]]; then
+  if [[ ! $MAX_NUM_BATCHED_TOKENS =~ ^[1-9][0-9]*$ ]]; then
+    printf 'MAX_NUM_BATCHED_TOKENS must be a positive integer.\n' >&2
+    exit 1
+  fi
+  cmd+=(--max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS")
+fi
 
 if [[ -n ${MODEL_REVISION:-} ]]; then
   cmd+=(--revision "$MODEL_REVISION" --tokenizer-revision "${TOKENIZER_REVISION:-$MODEL_REVISION}")

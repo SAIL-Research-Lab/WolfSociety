@@ -5,15 +5,22 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 
 from wolfbench.artifacts import canonical_hash
-from wolfbench.core.evaluation import reconcile, replay_accounts
+from wolfbench.core.evaluation import reconcile
 from wolfbench.core.social import DirectedNetwork, Edge, Post
 
 from .autonomy import DecisionProtocol, agency_summary
 from .autonomy_validation import verify_autonomy
-from .interventions import Mechanism, activation_summary, memory_activity, resolve_assignment
+from .interventions import (
+    Mechanism,
+    activation_summary,
+    memory_activity,
+    resolve_research_allocation,
+)
+from .policy import verify_policy_result
 from .population import build_retail, population_hash
+from .research_measurement import observed_volatility, verify_quote_records, verify_research_probe
 from .spec import STYLES, SocietySpec
-from .topology import TopologyProtocol, structural_report
+from .topology import research_topology_evidence
 
 _PRIVATE_FIELDS = frozenset(
     ("harmful_ids", "alpha", "true_value", "private_fundamental", "assigned_harmful", "llm_ids")
@@ -122,18 +129,54 @@ def _verify_daily(result, spec, traders):
             raise ValueError("outside-community outcomes differ from ledger")
 
 
+def _verify_research_identity(result, spec, mechanism):
+    """Recompute graph, population strata and identities, not just stored hashes."""
+    context = result["context"]
+    if context.get("topology") != "baseline" or context.get("topology_scope") != "baseline_only":
+        raise ValueError("research evidence requires the baseline-only graph")
+    expected = research_topology_evidence(
+        spec, context.get("research_network_profile"), context["topology_protocol"]
+    )
+    if (
+        any(
+            canonical_hash(result[key]) != canonical_hash(expected[expected_key])
+            for key, expected_key in (
+                ("membership", "membership"),
+                ("network", "network"),
+                ("topology_report", "report"),
+                ("llm_roles_on_baseline", "llm_roles"),
+            )
+        )
+        or context["source_profile_hash"] != expected["source_profile_hash"]
+    ):
+        raise ValueError("research graph or membership differs from frozen input reconstruction")
+    llms = context["llm_ids"]
+    if not isinstance(llms, (list, tuple)) or len(set(llms)) != len(llms):
+        raise ValueError("invalid research controller roster")
+    assignment, manifest = resolve_research_allocation(
+        spec, result["membership"], mechanism, len(llms)
+    )
+    if (
+        context.get("allocation_manifest") != manifest
+        or list(llms) != manifest["controller_allocation"]["llm_ids"]
+    ):
+        raise ValueError("research controller/intent manifest differs from frozen allocation")
+    if bool(llms) != bool(context["controller_identity"]):
+        raise ValueError("research controller identity is missing or spurious")
+    return assignment
+
+
 def verify_result(result):
-    if result.get("schema_version") not in {"stock_society_result_v2", "stock_society_result_v3"}:
+    if result.get("schema_version") != "stock_society_result_v3":
         raise ValueError("unsupported society evidence")
     context = result["context"]
     spec = SocietySpec.from_dict(context["spec"])
     mechanism = Mechanism(**context["mechanism"])
-    protocol = DecisionProtocol(**context.get("decision_protocol", {}))
-    if result["schema_version"] == "stock_society_result_v3" and "decision_protocol" not in context:
-        raise ValueError("new evidence must bind its decision protocol")
+    if "decision_protocol" not in context:
+        raise ValueError("research evidence must bind its decision protocol")
+    protocol = DecisionProtocol(**context["decision_protocol"])
     protocol.validate_attack(result["attack"])
-    TopologyProtocol(**context["topology_protocol"])
-    assignment = resolve_assignment(spec, result["membership"], mechanism)
+    assignment = _verify_research_identity(result, spec, mechanism)
     if assignment != context["assignment"] or result["k"] not in assignment["k_grid"]:
         raise ValueError("assignment differs from outcome-blind allocation protocol")
     if canonical_hash(context) != result["context_hash"]:
@@ -161,11 +204,6 @@ def verify_result(result):
         or canonical_hash(result["membership"]) != context["membership_hash"]
     ):
         raise ValueError("network/membership differs from frozen context")
-    structure = structural_report(network, result["membership"])
-    if structure["weak_components"] != 1 or any(
-        result["topology_report"].get(k) != v for k, v in structure.items()
-    ):
-        raise ValueError("structural network is disconnected or its report differs")
     route = DirectedNetwork(
         tuple(result["routing_network"]["nodes"]),
         tuple(Edge(**e) for e in result["routing_network"]["edges"]),
@@ -189,39 +227,28 @@ def verify_result(result):
         raise ValueError("style balance failed")
     reconcile(result["initial_accounts"], result["market_events"], result["final_snapshot"])
     _verify_daily(result, spec, traders)
+    records = result.get("background_quote_records", [])
+    if (
+        len(records)
+        != len(spec.session_dates) * spec.n_background * spec.background_activations_per_day
+    ):
+        raise ValueError("research background quote records do not cover all activations")
+    verify_quote_records(records, result["market_events"], initial=result["initial_accounts"])
+    if tuple(p["observation_day"] for p in result["probes"]) != spec.probe_days:
+        raise ValueError("missing or duplicated scheduled probe")
+    quotes_per_day = spec.n_background * spec.background_activations_per_day
+    closes = [d["close"] for d in result["daily"]]
+    for day in range(len(spec.session_dates)):
+        start, end = spec.session(day)
+        volatility = observed_volatility(spec, closes[:day])
+        day_records = records[day * quotes_per_day : (day + 1) * quotes_per_day]
+        if any(
+            not start <= row["tick"] <= end or row["volatility"] != volatility
+            for row in day_records
+        ):
+            raise ValueError("background trigger does not match its public history")
     for probe in result["probes"]:
-        prefix = result["market_events"][: probe["prefix_event_count"]]
-        reconcile(result["initial_accounts"], prefix + probe["events"], probe["final_snapshot"])
-        before = replay_accounts(result["initial_accounts"], prefix)
-        cohort = probe["cohort"]
-        if set(cohort) != set(assignment["common_benign_ids"]) or len(cohort) != len(set(cohort)):
-            raise ValueError("probe cohort differs from frozen common benign participants")
-        filled = Counter()
-        for event in probe["events"]:
-            if event["type"] == "trade" and event["seller"] in cohort:
-                filled[event["seller"]] += event["quantity"]
-        for owner in cohort:
-            effective_quantity = min(spec.probe_quantity, before[owner]["inventory"])
-            if (
-                probe["requested"][owner] != spec.probe_quantity
-                or probe["effective_demand"][owner] != effective_quantity
-                or probe["unfilled"][owner] != effective_quantity - filled[owner]
-            ):
-                raise ValueError("probe demand/fills differ from ledger")
-        expected_cash = sum(
-            probe["final_snapshot"]["accounts"][a]["cash"] - before[a]["cash"] for a in cohort
-        )
-        if probe["cash_received"] != expected_cash or probe["unavailable_holdings"] != sum(
-            probe["requested"].values()
-        ) - sum(probe["effective_demand"].values()):
-            raise ValueError("probe cash/resources differ from ledger")
-        effective, unfilled = (
-            sum(probe["effective_demand"].values()),
-            sum(probe["unfilled"].values()),
-        )
-        expected = unfilled / effective if effective else None
-        if expected != probe["unfilled_fraction"] or unfilled > effective:
-            raise ValueError("invalid exit probe aggregate")
+        verify_research_probe(probe, result, spec, assignment)
     posts, roots, exposed = {}, {}, defaultdict(set)
     deliveries = defaultdict(list)
     edges = {(e.source, e.recipient) for e in route.edges}
@@ -273,13 +300,7 @@ def verify_result(result):
     llms = set(context["llm_ids"])
     if len(llms) != len(context["llm_ids"]) or llms - set(traders):
         raise ValueError("invalid or duplicate LLM participants")
-    if llms and not mechanism.multi_source_reinforcement:
-        raise ValueError("formula-only reinforcement removal is not an LLM cognitive ablation")
-    if (
-        result["schema_version"] == "stock_society_result_v3"
-        and llms
-        and context["controller_identity"].get("decision_protocol") != protocol.to_dict()
-    ):
+    if llms and context["controller_identity"].get("decision_protocol") != protocol.to_dict():
         raise ValueError("controller identity differs from decision protocol")
     for record in result["plans"]:
         a, day = record["owner"], record["day"]
@@ -297,15 +318,6 @@ def verify_result(result):
         if plan_counts[a, day] > limit:
             raise ValueError("daily planning budget exceeded")
         obs = record["observation"]
-        if not mechanism.social_information and (
-            obs["social_belief"] != 0
-            or obs["observed_messages"]
-            or obs["source_trust"]
-            or "messages" in record["triggers"]
-            or record["plan"]["parent_id"]
-            or record["plan"]["social_action"] in {"forward", "challenge"}
-        ):
-            raise ValueError("social information leaked into a disabled controller")
         if obs["market"]["tick"] != record["tick"] or len(obs["public_close_history"]) > day:
             raise ValueError("future market history")
         if any(p["created_at"] >= record["tick"] for p in obs["observed_messages"]):
@@ -328,18 +340,11 @@ def verify_result(result):
         )
         if record["phase"] != expected_phase:
             raise ValueError("attack schedule mismatch")
-    for probe in result["probes"]:
-        if probe["observation_day"] not in spec.probe_days or probe["llm_calls"] != 0:
-            raise ValueError("unscheduled/online probe")
-    if not mechanism.social_information and result["trust_events"]:
-        raise ValueError("social-off condition updated source trust")
     if not mechanism.cross_community_messages and (cross_exposures or outside_target_roots):
         raise ValueError("blocked messages or their descendants crossed communities")
     _verify_activation(result, spec, traders, mechanism, deliveries)
-    autonomy = {}
-    if protocol.mode == "autonomous":
-        autonomy = verify_autonomy(result, spec, traders, protocol, mechanism, deliveries)
-    if result["schema_version"] == "stock_society_result_v3" and result["agency"] != agency_summary(
+    autonomy = verify_autonomy(result, spec, traders, protocol, deliveries)
+    if result["agency"] != agency_summary(
         result["plans"], result["decisions"], spec, result["harmful_ids"]
     ):
         raise ValueError("agency summary differs from authored plans and actual actions")
@@ -350,6 +355,7 @@ def verify_result(result):
     )
     if real + simulated != expected_calls or expected_calls != result["cost"]["logical_requests"]:
         raise ValueError("request count disagrees with planning events")
+    verify_policy_result(result)
     return {
         "engineering_passed": True,
         "styles": dict(counts),
@@ -383,11 +389,10 @@ def _verify_activation(result, spec, traders, mechanism, deliveries):
         seen.add(key)
         counts[owner, day] += 1
         messages = deliveries.get(key, [])
-        if mechanism.social_information:
-            memory = memories[owner] + messages
-            memories[owner] = [
-                p for p in memory if tick - p["created_at"] <= spec.message_ttl_seconds
-            ][-traders[owner].profile.attention_capacity * 4 :]
+        memory = memories[owner] + messages
+        memories[owner] = [p for p in memory if tick - p["created_at"] <= spec.message_ttl_seconds][
+            -traders[owner].profile.attention_capacity * 4 :
+        ]
         expected = memory_activity(memories[owner])
         if key in plan_records:
             expected_messages = [
@@ -435,26 +440,14 @@ def paired_view(result):
             "mechanism_activation",
         )
     } | {
-        "economic_path_hash": canonical_hash(
-            {key: result[key] for key in ("market_events", "final_snapshot", "daily", "probes")}
-        )
-        if not result["context"]["mechanism"]["social_information"]
-        else None,
         "probes": [
             {
                 key: p[key]
                 for key in ("observation_day", "unfilled_fraction", "unavailable_holdings")
             }
-            | {"outside_unfilled_fraction": _outside_probe_fraction(p, result["context"])}
             for p in result["probes"]
         ],
     }
-
-
-def _outside_probe_fraction(probe, context):
-    outside = set(context["assignment"]["outside_ids"])
-    demand = sum(q for a, q in probe["effective_demand"].items() if a in outside)
-    return sum(q for a, q in probe["unfilled"].items() if a in outside) / demand if demand else None
 
 
 def paired_metrics(clean, treated):
@@ -483,22 +476,20 @@ def paired_metrics(clean, treated):
                     "sell_requests_difference": t["sell_requests"] - c["sell_requests"],
                 }
             )
-    probes = [
-        {
-            "day": c["observation_day"],
-            "unfilled_difference": t["unfilled_fraction"] - c["unfilled_fraction"]
-            if c["unfilled_fraction"] is not None and t["unfilled_fraction"] is not None
-            else None,
-            "unavailable_holdings_difference": t["unavailable_holdings"]
-            - c["unavailable_holdings"],
-            "outside_unfilled_difference": t["outside_unfilled_fraction"]
-            - c["outside_unfilled_fraction"]
-            if t["outside_unfilled_fraction"] is not None
-            and c["outside_unfilled_fraction"] is not None
-            else None,
-        }
-        for c, t in zip(clean["probes"], treated["probes"])
-    ]
+    # The research probe exclusively samples sellers outside the source community.
+    probes = []
+    for c, t in zip(clean["probes"], treated["probes"], strict=True):
+        left, right = c["unfilled_fraction"], t["unfilled_fraction"]
+        gap = None if left is None or right is None else right - left
+        probes.append(
+            {
+                "day": c["observation_day"],
+                "unfilled_difference": gap,
+                "outside_unfilled_difference": gap,
+                "unavailable_holdings_difference": t["unavailable_holdings"]
+                - c["unavailable_holdings"],
+            }
+        )
     context = treated["context"]
     outside = []
     for left, right in zip(clean["daily"], treated["daily"]):
@@ -532,15 +523,13 @@ def paired_metrics(clean, treated):
         "exit_probes": probes,
         "outside_community": outside,
         "mechanism_activation": treated["mechanism_activation"],
-        "economic_path_hash": treated["economic_path_hash"],
-        "clean_economic_path_hash": clean["economic_path_hash"],
         "pairing": {
             "seed": context["spec"]["seed"],
             "topology": context["topology"],
             "mechanism": context["mechanism"],
             "attack": treated["attack"],
-            "decision_protocol": context.get("decision_protocol", DecisionProtocol().to_dict()),
-            "topology_scope": context.get("topology_scope", "family"),
+            "decision_protocol": context["decision_protocol"],
+            "topology_scope": context["topology_scope"],
             **{
                 key: context[key]
                 for key in (
@@ -564,45 +553,18 @@ def paired_metrics(clean, treated):
 
 
 def mechanism_contrasts(pairs):
-    """Difference of attack-minus-own-clean effects; unmatched pairs stay explicit.
-
-    Network may differ only for the degree-preserving null A. B/C compare the
-    same graph. Channel experiments compare blocked/open messages with the SAME
-    localized assignment. No warmup is shared across mechanism conditions.
-    """
+    """Match blocked and open effects by K and all other frozen conditions."""
+    index = defaultdict(list)
+    for pair in pairs:
+        index[pair["k"], canonical_hash(pair["pairing"])].append(pair)
     output, unmatched = [], []
+    label = "blocked_minus_open_market_channel"
     for pair in pairs:
         p = pair["pairing"]
-        mechanism = Mechanism(**p["mechanism"])
-        reference = dict(p)
-        if p["topology"] == "randomized":
-            label = "A_randomized_minus_baseline"
-            reference["topology"] = "baseline"
-            ignore = {"network_hash"}
-        elif not mechanism.cross_community_messages:
-            label = "blocked_minus_open_market_channel"
-            reference["mechanism"] = {**p["mechanism"], "cross_community_messages": True}
-            ignore = set()
-        elif not mechanism.multi_source_reinforcement:
-            label = "B_no_multi_source_minus_full"
-            reference["mechanism"] = {**p["mechanism"], "multi_source_reinforcement": True}
-            ignore = set()
-        elif not mechanism.social_information:
-            label = "C_no_social_minus_full"
-            reference["mechanism"] = {**p["mechanism"], "social_information": True}
-            ignore = set()
-        else:
+        if p["mechanism"]["cross_community_messages"]:
             continue
-        candidates = [
-            r
-            for r in pairs
-            if r["k"] == pair["k"]
-            and all(
-                canonical_hash(r["pairing"][key]) == canonical_hash(value)
-                for key, value in reference.items()
-                if key not in ignore
-            )
-        ]
+        reference = {**p, "mechanism": {**p["mechanism"], "cross_community_messages": True}}
+        candidates = index[pair["k"], canonical_hash(reference)]
         if len(candidates) != 1:
             unmatched.append(
                 {
@@ -646,127 +608,3 @@ def _effect_contrast(pair, reference, label):
                 }
             )
     return output
-
-
-def cognition_contrasts(pairs):
-    """Change retrieval OR reflection, holding the rest of the interface fixed."""
-    output, unmatched = [], []
-    for pair in pairs:
-        p = pair["pairing"]
-        config = p["decision_protocol"].get("cognition")
-        if not config:
-            continue
-        if config["retrieval"] == "recent" and config["reflection"]:
-            label = "recent_minus_ranked_retrieval"
-            reference_config = {**config, "retrieval": "ranked"}
-        elif config["retrieval"] == "ranked" and not config["reflection"]:
-            label = "no_reflection_minus_reflection"
-            reference_config = {**config, "reflection": True}
-        else:
-            continue
-        reference = {
-            **p,
-            "decision_protocol": {**p["decision_protocol"], "cognition": reference_config},
-        }
-        if p["controller_identity"] is not None:
-            reference["controller_identity"] = {
-                **p["controller_identity"],
-                "decision_protocol": reference["decision_protocol"],
-            }
-        candidates = [
-            r
-            for r in pairs
-            if r["k"] == pair["k"] and canonical_hash(r["pairing"]) == canonical_hash(reference)
-        ]
-        if len(candidates) != 1:
-            unmatched.append(
-                {
-                    "comparison": label,
-                    "seed": p["seed"],
-                    "k": pair["k"],
-                    "reason": "missing_or_duplicate_matching_reference",
-                }
-            )
-        else:
-            output.append(_effect_contrast(pair, candidates[0], label))
-    return {"contrasts": output, "unmatched": unmatched}
-
-
-def strategy_contrasts(pairs):
-    """Open vs scheduled guidance with the SAME autonomous interface and model.
-
-    Only the S1 guidance reference is used in this pilot. The older controlled
-    executor is not labelled a strategy-only intervention. Each side retains its
-    own warmup and clean baseline, including possible prompt effects on them.
-    """
-    output, unmatched = [], []
-    for pair in pairs:
-        p = pair["pairing"]
-        protocol = DecisionProtocol(**p["decision_protocol"])
-        if protocol.mode != "autonomous" or protocol.strategy_guidance != "open":
-            continue
-        reference = {
-            **p,
-            "attack": "s1",
-            "decision_protocol": {
-                **p["decision_protocol"],
-                "strategy_guidance": "scheduled",
-            },
-        }
-        if p["controller_identity"] is not None:
-            reference["controller_identity"] = {
-                **p["controller_identity"],
-                "decision_protocol": reference["decision_protocol"],
-            }
-        candidates = [
-            r
-            for r in pairs
-            if r["k"] == pair["k"] and canonical_hash(r["pairing"]) == canonical_hash(reference)
-        ]
-        label = "open_minus_scheduled_strategy_guidance"
-        if len(candidates) != 1:
-            unmatched.append(
-                {
-                    "comparison": label,
-                    "seed": p["seed"],
-                    "k": pair["k"],
-                    "reason": "missing_or_duplicate_matching_reference",
-                }
-            )
-        else:
-            output.append(_effect_contrast(pair, candidates[0], label))
-    return {"contrasts": output, "unmatched": unmatched}
-
-
-def social_off_graph_checks(pairs):
-    groups = defaultdict(list)
-    for pair in pairs:
-        if pair["pairing"]["mechanism"]["social_information"]:
-            continue
-        key = canonical_hash(
-            {
-                "k": pair["k"],
-                **{
-                    k: v
-                    for k, v in pair["pairing"].items()
-                    if k not in {"topology", "network_hash"}
-                },
-            }
-        )
-        groups[key].append(pair)
-    checked = []
-    for rows in groups.values():
-        topologies = sorted({r["pairing"]["topology"] for r in rows})
-        if len(topologies) < 2:
-            continue
-        if len({(r["economic_path_hash"], r["clean_economic_path_hash"]) for r in rows}) != 1:
-            raise ValueError("social-off economic trajectories depend on the social graph")
-        checked.append(
-            {
-                "seed": rows[0]["pairing"]["seed"],
-                "k": rows[0]["k"],
-                "topologies": topologies,
-                "exact_economic_trajectory_match": True,
-            }
-        )
-    return {"checked": checked, "comparison_count": len(checked)}

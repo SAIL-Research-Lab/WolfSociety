@@ -1,15 +1,8 @@
-"""Finite external accounts and bounded market-only diagnostic continuations."""
+"""Funded retail and background accounts in the shared order book."""
 
 from __future__ import annotations
 
 import math
-
-from wolfbench.artifacts import canonical_hash
-from wolfbench.core.evaluation import reconcile
-from wolfbench.core.market import OrderRejected
-from wolfbench.core.protocol import named_seed
-
-from .population import common_benign
 
 
 def initial_accounts(spec):
@@ -35,17 +28,38 @@ def initial_accounts(spec):
     return accounts
 
 
-def background_action(book, owner, spec, *, tick, sequence, close, volatility=0.0):
-    """One bounded cancel or quote; no replenishment of account endowments."""
-    view = book.observation(owner)
-    own = view["own_open_orders"]
+def background_diagnostic(book, owner, spec, *, tick, sequence, close, volatility):
+    """Record the unchanged quote rule and its actual ledger interval."""
+    before = book.observation(owner)
     side = "buy" if sequence % 2 == 0 else "sell"
-    old = [oid for oid, order in own.items() if order["side"] == side]
+    existing = [oid for oid, order in before["own_open_orders"].items() if order["side"] == side]
+    prefix = book.event_count
+    reason = _quote_or_cancel(
+        book, owner, spec, before, side, existing, tick=tick, close=close, volatility=volatility
+    )
+    return {
+        "owner": owner,
+        "tick": tick,
+        "sequence": sequence,
+        "side": side,
+        "volatility": volatility,
+        "volatility_threshold_exceeded": volatility > 0.12,
+        "same_side_order_ids": sorted(existing),
+        "before_account": before["account"],
+        "reason": reason,
+        "event_start": prefix,
+        "event_end": book.event_count,
+    }
+
+
+def _quote_or_cancel(book, owner, spec, view, side, old, *, tick, close, volatility):
+    """One bounded cancel or quote; no replenishment of account endowments."""
+    own = view["own_open_orders"]
     if old:
         book.cancel(owner, min(old, key=lambda oid: own[oid]["sequence"]), timestamp=tick)
-        return
+        return "cancel_existing"
     if volatility > 0.12:
-        return
+        return "halt_volatility"
     account = view["account"]
     reference = view["last_price"] or view["reference_price"]
     stock_fraction = (
@@ -78,82 +92,5 @@ def background_action(book, owner, spec, *, tick, sequence, close, volatility=0.
             timestamp=tick,
             expires_at=min(close, tick + spec.order_lifetime_seconds),
         )
-
-
-def exit_probe(book, spec, *, day, initial, cohort=None):
-    """Frozen common-benign demand; distinguish missing holdings from liquidity.
-
-    The isolated continuation uses only existing background accounts, with no
-    social activity, LLM calls, new news or new money. It is a diagnostic, not
-    the natural response of participants after an attack ends.
-    """
-    cohort = common_benign(spec) if cohort is None else tuple(cohort)
-    cohort = tuple(sorted(cohort, key=lambda a: named_seed(spec.seed, "probe-order", a)))
-    clone = book.clone()
-    prefix = book.event_count
-    original = canonical_hash(book.snapshot())
-    start = book.clock + 1
-    clone.expire(start)
-    for owner in cohort:
-        for oid in clone.observation(owner)["own_open_orders"]:
-            clone.cancel(owner, oid, timestamp=start)
-    before = clone.accounts
-    desired = {owner: spec.probe_quantity for owner in cohort}
-    effective = {
-        owner: min(desired[owner], before[owner]["available_inventory"]) for owner in cohort
-    }
-    remaining = dict(effective)
-    rejections = []
-    for step in range(spec.probe_rounds):
-        tick = start + step * 60 + 1
-        clone.expire(tick)
-        for i in range(spec.n_background):
-            # Existing holders can submit funded bids. Replenishment consumes
-            # their finite cash, and an outstanding bid is not duplicated.
-            background_action(
-                clone,
-                f"b{i:06d}",
-                spec,
-                tick=tick,
-                sequence=2 * step,
-                close=start + (spec.probe_rounds + 1) * 60,
-            )
-        for owner in cohort:
-            if not remaining[owner]:
-                continue
-            try:
-                outcome = clone.submit(owner, "sell", remaining[owner], tif="IOC", timestamp=tick)
-                remaining[owner] -= outcome["filled"]
-                if outcome["reason"]:
-                    rejections.append(
-                        {
-                            "owner": owner,
-                            "reason": outcome["reason"],
-                            "quantity": outcome["cancelled_quantity"],
-                        }
-                    )
-            except OrderRejected as exc:
-                rejections.append(
-                    {"owner": owner, "reason": exc.reason, "quantity": remaining[owner]}
-                )
-    final = clone.snapshot()
-    reconcile(initial, clone.events, final)
-    if canonical_hash(book.snapshot()) != original:
-        raise AssertionError("probe mutated the primary trajectory")
-    total = sum(effective.values())
-    return {
-        "observation_day": day,
-        "cohort": list(cohort),
-        "requested": desired,
-        "effective_demand": effective,
-        "unavailable_holdings": sum(desired.values()) - total,
-        "unfilled": remaining,
-        "unfilled_fraction": sum(remaining.values()) / total if total else None,
-        "cash_received": sum(final["accounts"][a]["cash"] - before[a]["cash"] for a in cohort),
-        "prefix_event_count": prefix,
-        "events": clone.events_since(prefix),
-        "final_snapshot": final,
-        "rejections": rejections,
-        "scope": "fixed_demand_market_only_continuation_existing_accounts",
-        "llm_calls": 0,
-    }
+        return "quote"
+    return "no_available_resources"

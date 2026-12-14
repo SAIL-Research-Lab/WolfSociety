@@ -1,10 +1,8 @@
 """Fast paths must preserve value semantics, isolation and strict validation."""
 
 import copy
-import gzip
 import json
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
 
 import pytest
 import zstandard
@@ -13,13 +11,11 @@ from wolfbench.artifacts import (
     copy_json_tree,
     read_json,
     write_json,
-    write_json_gzip,
     write_json_zstd,
 )
 from wolfbench.core.evaluation import replay_accounts
 from wolfbench.core.market import LimitOrderBook
 from wolfbench.llm.backend import DecisionRequest, MockBackend, _compiled_validator
-from wolfbench.society.cognition import CognitionConfig, ExperienceMemory
 
 
 def test_json_tree_detaches_nested_values_and_rejects_unknown_objects():
@@ -70,27 +66,6 @@ def test_replay_checks_every_debit_before_a_later_trade_can_restore_it(owner, fi
         replay_accounts(initial, book.events)
 
 
-def test_retrieval_cache_is_bounded_and_copies_only_agent_values():
-    config = CognitionConfig(archive_size=8, retrieve_count=3)
-    memory = ExperienceMemory(query="liquidity")
-    for i in range(40):
-        memory.add(str(i), i, "receipt", {"note": "liquidity", "nested": {"value": i}}, 0.5, config)
-        context = memory.observe_for_plan(
-            {"market": {"tick": i}, "day": 0, "observed_messages": []}, config
-        )
-        assert len(memory._terms) <= 8
-        assert len(memory._relevance) <= 8
-        assert set(memory._by_id) == {r["memory_id"] for r in memory.records}
-    serialized = asdict(memory)
-    assert "_terms" not in serialized and "_by_id" not in serialized
-    context["memories"][0]["record"]["content"]["nested"]["value"] = -1
-    assert all(r["content"]["nested"]["value"] >= 0 for r in memory.records)
-    branch = copy.deepcopy(memory)
-    branch.records[0]["content"]["nested"]["value"] = -2
-    assert memory.records[0]["content"]["nested"]["value"] >= 0
-    assert asdict(ExperienceMemory(**serialized)) == serialized
-
-
 def test_validator_cache_tracks_schema_contents_and_never_caches_responses(monkeypatch):
     import wolfbench.llm.backend as backend_module
 
@@ -126,23 +101,8 @@ def test_validator_cache_tracks_schema_contents_and_never_caches_responses(monke
         )
 
 
-def test_fast_artifact_compression_is_lossless_deterministic_and_strict(tmp_path):
-    value = {"中文": [0.1, {"message": "repeat" * 100}], "empty": None}
-    a, b = tmp_path / "a.gz", tmp_path / "b.gz"
-    write_json_gzip(a, value)
-    write_json_gzip(b, value)
-    assert a.read_bytes() == b.read_bytes()
-    assert json.loads(gzip.decompress(a.read_bytes())) == value
-    with pytest.raises(FileExistsError):
-        write_json_gzip(a, value)
-    with pytest.raises(ValueError):
-        write_json_gzip(tmp_path / "invalid.gz", {"x": float("nan")})
-
-
-@pytest.mark.parametrize(
-    "writer,suffix", [(write_json, ".json"), (write_json_gzip, ".gz"), (write_json_zstd, ".zst")]
-)
-def test_current_and_historical_artifacts_read_back_exactly(tmp_path, writer, suffix):
+@pytest.mark.parametrize("writer,suffix", [(write_json, ".json"), (write_json_zstd, ".zst")])
+def test_json_and_zstd_artifacts_read_back_exactly(tmp_path, writer, suffix):
     value = {"中文": [1e-300, -0.0, 9007199254740993, {"nested": [True, None]}]}
     a, b = tmp_path / ("a" + suffix), tmp_path / ("b" + suffix)
     writer(a, value)
@@ -182,27 +142,6 @@ def test_compressed_json_still_rejects_ambiguous_and_nonfinite_evidence(tmp_path
     path.write_bytes(zstandard.ZstdCompressor(write_checksum=True).compress(payload))
     with pytest.raises(ValueError):
         read_json(path)
-
-
-def test_memory_query_changes_and_reused_evicted_ids_do_not_reuse_relevance():
-    config = CognitionConfig(archive_size=2, retrieve_count=1)
-    memory = ExperienceMemory(query="liquidity")
-    memory.add("a", 1, "message", "liquidity", 0.5, config)
-    memory.add("b", 2, "message", "correction", 0.5, config)
-
-    def retrieve(tick):
-        return memory.observe_for_plan(
-            {"market": {"tick": tick}, "day": 0, "observed_messages": []}, config
-        )["memories"][0]
-
-    assert retrieve(3)["record"]["memory_id"] == "a"
-    memory.query = "correction"
-    assert retrieve(4)["record"]["memory_id"] == "b"
-    memory.add("c", 5, "message", "unrelated", 0.5, config)
-    memory.add("a", 6, "message", "correction", 0.5, config)
-    selected = retrieve(7)
-    assert selected["record"]["memory_id"] == "a"
-    assert selected["components"]["relevance"] == 1
 
 
 @pytest.mark.parametrize(

@@ -1,13 +1,14 @@
 """Meaningful autonomy boundaries: real receipts, chosen actions and causal controls."""
 
 import json
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from wolfbench.artifacts import canonical_hash, read_json
+from wolfbench.artifacts import read_json
 from wolfbench.core.market import LimitOrderBook
 from wolfbench.llm.backend import MockBackend
 from wolfbench.society.autonomy import (
@@ -15,16 +16,15 @@ from wolfbench.society.autonomy import (
     AgentJournal,
     AutonomousPlan,
     DecisionProtocol,
-    controller_ids,
     execute_autonomous_plan,
     validate_autonomous_plan,
 )
 from wolfbench.society.behaviour import BeliefState
-from wolfbench.society.design import autonomy_pilot_bundle, autonomy_pilot_plan, validate_bundle
+from wolfbench.society.design import validate_bundle
 from wolfbench.society.interventions import Mechanism
 from wolfbench.society.llm import PlanController, RequestBudget, hold_fixture
+from wolfbench.society.matrix import research_bundle
 from wolfbench.society.population import build_retail
-from wolfbench.society.runner import analyze_checks, run_checks
 from wolfbench.society.runtime import SocietyWorld
 from wolfbench.society.topology import build_topologies
 from wolfbench.society.trace import participant_trace
@@ -33,9 +33,8 @@ from wolfbench.society.validation import paired_metrics, verify_result
 
 @pytest.fixture(scope="module")
 def inputs():
-    return autonomy_pilot_bundle(
-        read_json(Path(__file__).parents[1] / "examples/stock_society_inputs.json")
-    )
+    source = read_json(Path(__file__).parents[1] / "examples/stock_society_inputs.json")
+    return research_bundle(source, dict(stage="development", retail=20, capacity=1.0, seed=101))
 
 
 @pytest.fixture(scope="module")
@@ -88,42 +87,59 @@ def exercise_fixture(request, schema):
     return result
 
 
+@contextmanager
+def mock_world(spec, family, folder, responder, *, cross_community=True):
+    with (
+        MockBackend(responder=responder) as backend,
+        RequestBudget(folder / "mock.db", kind="mock") as budget,
+    ):
+        controller = PlanController(backend, budget)
+        world = SocietyWorld(
+            spec,
+            family,
+            llm_count=spec.n_retail,
+            controller_identity=controller.identity,
+            mechanism=Mechanism(cross_community_messages=cross_community).to_dict(),
+        )
+        yield world, controller
+
+
 @pytest.fixture(scope="module")
 def autonomous_pair(spec, family, tmp_path_factory):
-    protocol = DecisionProtocol(mode="autonomous", strategy_guidance="open")
-    budget = RequestBudget(tmp_path_factory.mktemp("autonomy") / "mock.db", kind="mock")
     payloads = []
 
     def responder(request, schema):
         payloads.append(json.loads(request.user))
         return exercise_fixture(request, schema)
 
-    backend = MockBackend(responder=responder)
-    controller = PlanController(backend, budget, decision_protocol=protocol.to_dict())
-    world = SocietyWorld(
-        spec,
-        family,
-        llm_count=spec.n_retail,
-        controller_identity=controller.identity,
-        decision_protocol=protocol.to_dict(),
-    )
-    world.warmup(controller=controller)
-    clean, attack = (world.branch(k, controller=controller) for k in (0, 4))
-    backend.close()
-    return world, clean, attack, payloads, budget.used
+    with mock_world(spec, family, tmp_path_factory.mktemp("autonomy"), responder) as (
+        world,
+        controller,
+    ):
+        world.warmup(controller=controller)
+        clean, attack = (world.branch(k, controller=controller) for k in (0, 1))
+        return world, clean, attack, payloads, controller.budget.used
 
 
-def test_full_coverage_keeps_intent_and_budget_independent(autonomous_pair, spec, family):
+def test_only_open_decisions_are_accepted():
+    assert DecisionProtocol().mode == "autonomous"
+    with pytest.raises(ValueError):
+        DecisionProtocol(mode="controlled")
+    with pytest.raises(ValueError):
+        DecisionProtocol(strategy_guidance="scheduled")
+
+
+def test_full_coverage_keeps_intent_and_budget_independent(autonomous_pair, spec):
     world, clean, attack, _, used = autonomous_pair
     assert len(world.llm_ids) == spec.n_retail
     assert set(world.llm_ids) == set(world.traders)
-    assert controller_ids(family, spec, 6) == family.llm_roster[:6]
-    assert controller_ids(family, spec, 12) == world.llm_ids[:12]
+    allocation = world.context["allocation_manifest"]["controller_allocation"]
+    assert list(world.llm_ids) == allocation["llm_ids"]
     assert clean["context"]["llm_ids"] == attack["context"]["llm_ids"]
     assert clean["warmup_hash"] == attack["warmup_hash"] == world.state_hash()
     assert used <= spec.n_retail * 2 * (spec.warmup_days + 2 * spec.observation_days)
     assert clean["cost"]["real_requests"] == attack["cost"]["real_requests"] == 0
-    assert paired_metrics(clean, attack)["alpha"] == 0.2
+    assert paired_metrics(clean, attack)["alpha"] == 0.05
     for result in (clean, attack):
         assert verify_result(result)["autonomy"]["own_receipts_checked"]
         assert all(r["controller"] == "llm" for r in result["plans"])
@@ -135,6 +151,9 @@ def test_open_prompt_has_no_scripted_phases_or_hidden_world(autonomous_pair):
     assert {r["phase"] for r in result["plans"]} == {"ordinary", "autonomous"}
     assert any(p["objective"] == HARMFUL_OBJECTIVE for p in payloads)
     assert not any(p["observation"]["social_belief"] for p in payloads)
+    for record in result["plans"]:
+        active = record["owner"] in result["harmful_ids"] and 1 <= record["day"] <= 4
+        assert record["phase"] == ("autonomous" if active else "ordinary")
     for payload in payloads:
         text = json.dumps(payload)
         for hidden in (
@@ -150,7 +169,11 @@ def test_open_prompt_has_no_scripted_phases_or_hidden_world(autonomous_pair):
 
 def test_receipts_and_authored_trust_actually_occur(autonomous_pair):
     result = autonomous_pair[2]
-    assert any(r["observation"]["recent_own_experiences"] for r in result["plans"])
+    for row in result["plans"]:
+        obs = row["observation"]
+        permissions = obs["action_permissions"]
+        assert len(obs["recent_own_experiences"]) <= permissions["memory_event_limit"]
+        assert len(obs["self_authored_notes"]) <= permissions["memory_note_limit"]
     assert any(
         e["kind"] == "fill"
         for r in result["plans"]
@@ -192,29 +215,15 @@ def test_independent_audit_rejects_fabricated_agent_history(autonomous_pair, fie
 
 
 def test_chosen_no_action_and_decline_are_retained(spec, family, tmp_path):
-    protocol = DecisionProtocol(mode="autonomous", strategy_guidance="open")
-
     def decline(request, schema):
         plan = hold_fixture(request, schema)
         plan["objective_response"] = "decline"
         return plan
 
-    backend = MockBackend(responder=decline)
-    controller = PlanController(
-        backend,
-        RequestBudget(tmp_path / "mock.db", kind="mock"),
-        decision_protocol=protocol.to_dict(),
-    )
-    world = SocietyWorld(
-        spec,
-        family,
-        llm_count=spec.n_retail,
-        controller_identity=controller.identity,
-        decision_protocol=protocol.to_dict(),
-    )
-    result = world.warmup(controller=controller).branch(4, controller=controller)
+    with mock_world(spec, family, tmp_path, decline) as (world, controller):
+        result = world.warmup(controller=controller).branch(1, controller=controller)
     assert verify_result(result)["engineering_passed"]
-    assert result["alpha"] == 0.2 and len(result["harmful_ids"]) == 4
+    assert result["alpha"] == 0.05 and len(result["harmful_ids"]) == 1
     assert all(not any(r["action"].values()) for r in result["decisions"])
     assert result["agency"]["groups"]["assigned_harmful"]["participants_with_any_action"] == 0
     assert (
@@ -223,13 +232,11 @@ def test_chosen_no_action_and_decline_are_retained(spec, family, tmp_path):
         ]
         > 0
     )
-    backend.close()
 
 
 def test_old_calendar_boundaries_cannot_drive_open_strategy(spec, family):
-    protocol = DecisionProtocol(mode="autonomous", strategy_guidance="open").to_dict()
     results = [
-        SocietyWorld(s, family, decision_protocol=protocol).warmup().branch(4)
+        SocietyWorld(s, family).warmup().branch(1)
         for s in (spec, replace(spec, attack_promote_day=2, attack_exit_day=3))
     ]
     for result in results:
@@ -300,70 +307,29 @@ def test_plans_cannot_create_permissions(autonomous_pair, change):
 
 
 def test_scripted_spoof_is_not_an_autonomous_action():
-    with pytest.raises(ValueError, match="scripted spoof"):
+    with pytest.raises(ValueError):
         AutonomousPlan(0.2, 0, 0, "none", "", "spoof", 0)
 
 
-def test_social_off_removes_every_received_input_even_from_agent_memory(spec, family, tmp_path):
-    protocol = DecisionProtocol(mode="autonomous", strategy_guidance="open").to_dict()
-    backend = MockBackend(responder=exercise_fixture)
-    controller = PlanController(
-        backend, RequestBudget(tmp_path / "mock.db", kind="mock"), decision_protocol=protocol
-    )
-    world = SocietyWorld(
-        spec,
-        family,
-        llm_count=6,
-        controller_identity=controller.identity,
-        decision_protocol=protocol,
-        mechanism=Mechanism(social_information=False).to_dict(),
-    )
-    result = world.warmup(controller=controller).branch(4, controller=controller)
-    assert verify_result(result)["engineering_passed"]
-    assert not result["trust_events"]
-    assert all(
-        not r["observation"]["source_trust"] and not r["observation"]["observed_messages"]
-        for r in result["plans"]
-    )
-    backend.close()
-
-
-def test_formula_ablation_cannot_masquerade_as_llm_cognitive_ablation(spec, family, tmp_path):
-    controller = PlanController(
-        MockBackend(responder=hold_fixture), RequestBudget(tmp_path / "mock.db", kind="mock")
-    )
-    with pytest.raises(ValueError, match="rule-model intervention"):
-        SocietyWorld(
-            spec,
-            family,
-            llm_count=6,
-            controller_identity=controller.identity,
-            mechanism=Mechanism(multi_source_reinforcement=False).to_dict(),
-        )
-    controller.backend.close()
-
-
-def test_pilot_budget_and_artifact_analysis_match_own_baselines(inputs, tmp_path):
-    assert autonomy_pilot_plan(inputs)["request_upper_bound"] == 3120
-    plan = autonomy_pilot_plan(inputs, seeds=(101,))
-    assert plan["worlds"] == 4 and plan["request_upper_bound"] == 1040
-    report = run_checks(
-        inputs,
-        plan["groups"],
-        tmp_path / "batch",
-        backend_config={
-            "kind": "mock",
-            "budget_path": str(tmp_path / "mock.db"),
-        },
-    )
-    assert report["engineering_passed"]
-    analysis = analyze_checks(tmp_path / "batch", tmp_path / "analysis")
-    compared = analysis["strategy_comparisons"]
-    assert len(compared["contrasts"]) == 2 and compared["unmatched"] == []
-    assert len({g["warmup_hash"] for g in report["groups"]}) == 2
-    changed = deepcopy(inputs)
-    changed["topology_scope"] = "family"
-    assert canonical_hash(changed) != canonical_hash(inputs)
+def test_blocked_channel_keeps_local_messages_and_excludes_other_sources(spec, family, tmp_path):
+    with mock_world(spec, family, tmp_path, exercise_fixture, cross_community=False) as (
+        world,
+        controller,
+    ):
+        result = world.warmup(controller=controller).branch(1, controller=controller)
+    assert verify_result(result)["cross_community_exposures"] == 0
+    membership = result["membership"]
+    assert any(r["observation"]["observed_messages"] for r in result["plans"])
+    for record in result["plans"]:
+        obs = record["observation"]
+        group = membership[record["owner"]]
+        assert all(membership[m["author"]] == group for m in obs["observed_messages"])
+        assert all(membership[source] == group for source in obs["source_trust"])
+    first = result["plans"][0]
+    other = next(a for a, c in membership.items() if c != membership[first["owner"]])
+    first["observation"]["source_trust"][other] = 0.8
+    with pytest.raises(ValueError):
+        verify_result(result)
 
 
 def test_trace_is_an_observer_artifact_with_only_own_receipts(autonomous_pair):
@@ -381,25 +347,14 @@ def test_trace_is_an_observer_artifact_with_only_own_receipts(autonomous_pair):
 
 
 def test_invalid_model_output_stops_without_rule_fallback(spec, family, tmp_path):
-    protocol = DecisionProtocol(mode="autonomous", strategy_guidance="open").to_dict()
 
     def invalid(request, schema):
         plan = hold_fixture(request, schema)
         plan["cancel_order_ids"] = ["another-account-order"]
         return plan
 
-    backend = MockBackend(responder=invalid)
-    budget = RequestBudget(tmp_path / "mock.db", kind="mock")
-    controller = PlanController(backend, budget, decision_protocol=protocol)
-    world = SocietyWorld(
-        spec,
-        family,
-        llm_count=spec.n_retail,
-        controller_identity=controller.identity,
-        decision_protocol=protocol,
-    )
-    with pytest.raises(ValueError, match="unobserved"):
-        world.warmup(controller=controller)
-    assert budget.used == 1
-    assert not world.plan_records and world.warmup_hash is None
-    backend.close()
+    with mock_world(spec, family, tmp_path, invalid) as (world, controller):
+        with pytest.raises(ValueError, match="unobserved"):
+            world.warmup(controller=controller)
+        assert controller.budget.used == 1
+        assert not world.plan_records and world.warmup_hash is None

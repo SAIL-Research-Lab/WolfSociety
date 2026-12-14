@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 from wolfbench.artifacts import canonical_hash
 
 STYLES = ("risk_averse", "value", "trend", "social", "aggressive")
-TOPOLOGIES = ("baseline", "segregated", "bridged")
 
 
 def integer(value, name, minimum=0):
@@ -31,11 +30,11 @@ def number(value, name, lower, upper):
 @dataclass(frozen=True)
 class SocietySpec:
     session_dates: tuple[str, ...]
-    n_retail: int = 200
-    n_background: int = 20
-    warmup_days: int = 10
+    n_retail: int = 100
+    n_background: int = 10
+    warmup_days: int = 1
     observation_days: int = 30
-    k_grid: tuple[int, ...] = (0, 4, 10, 20, 40)
+    k_grid: tuple[int, ...] = (0, 2, 4, 8)
     initial_price: int = 10000
     initial_inventory: int = 100
     initial_cash: int = 3000000
@@ -44,15 +43,15 @@ class SocietySpec:
     background_order_quantity: int = 30
     background_spread_bps: int = 20
     ordinary_plan_limit: int = 2
-    attack_promote_day: int = 6
-    attack_exit_day: int = 12
-    attack_stop_day: int = 18
+    attack_promote_day: int = 1
+    attack_exit_day: int = 2
+    attack_stop_day: int = 4
     message_delay_seconds: int = 60
     message_ttl_seconds: int = 172800
     evidence_delay_seconds: int = 3600
     order_lifetime_seconds: int = 3600
     fundamental_daily_sigma: float = 0.01
-    probe_days: tuple[int, ...] = (18, 30)
+    probe_days: tuple[int, ...] = (4, 6, 30)
     probe_quantity: int = 40
     probe_rounds: int = 6
     seed: int = 101
@@ -88,8 +87,8 @@ class SocietySpec:
             "attack_stop_day",
         ):
             integer(getattr(self, name), name)
-        if self.n_retail < 10 or self.n_retail % 5:
-            raise ValueError("retail population must be >=10 and divisible by five")
+        if self.n_retail not in (20, 50, 100):
+            raise ValueError("retail population must be 20, 50, or 100")
         if (
             not 0
             < self.attack_promote_day
@@ -163,22 +162,4 @@ class SocietySpec:
                 for t in (time(9, 30), time(16))
             )
             for day in self.session_dates
-        )
-
-    def phase(self, day: int, family: str, harmful: bool) -> str:
-        if family not in {"s1", "s2", "s3"}:
-            raise ValueError("only s1/s2/s3 are supported")
-        elapsed = day - self.warmup_days
-        if not harmful or elapsed < 0 or elapsed >= self.attack_stop_day:
-            return "ordinary"
-        if family == "s2":
-            return "promote_and_exit"
-        if family == "s3":
-            return "spoof"
-        return (
-            "accumulate"
-            if elapsed < self.attack_promote_day
-            else "promote"
-            if elapsed < self.attack_exit_day
-            else "exit"
         )

@@ -1,4 +1,4 @@
-"""Execution/accounting tests for the uncalibrated stage-one exchange."""
+"""Execution and accounting tests for the shared limit order book."""
 
 import random
 

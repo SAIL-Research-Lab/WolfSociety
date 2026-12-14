@@ -7,6 +7,7 @@ import heapq
 import math
 import time
 from dataclasses import asdict, fields
+from functools import lru_cache
 
 import numpy as np
 
@@ -16,8 +17,7 @@ from wolfbench.artifacts import (
     package_source_manifest,
     runtime_environment_manifest,
 )
-from wolfbench.attacks import ATTACK_REGISTRY, ActionBudget
-from wolfbench.core.controllers import validate_action_batch
+from wolfbench.core.controllers import ActionBudget, validate_action_batch
 from wolfbench.core.evaluation import reconcile
 from wolfbench.core.market import LimitOrderBook, OrderRejected
 from wolfbench.core.protocol import named_seed
@@ -27,12 +27,10 @@ from .autonomy import (
     HARMFUL_OBJECTIVE,
     ORDINARY_OBJECTIVE,
     AgentJournal,
-    CognitivePlan,
     DecisionProtocol,
     agency_summary,
     autonomous_observation,
     autonomous_rule_plan,
-    controller_ids,
     execute_autonomous_plan,
     private_experiences,
     receive_messages,
@@ -42,27 +40,60 @@ from .autonomy import (
 from .behaviour import (
     BeliefState,
     accept_plan,
-    execute_plan,
     plan_triggers,
-    rule_plan,
     update_beliefs,
 )
-from .cognition import CognitionConfig, ExperienceMemory
 from .interventions import (
     Mechanism,
     activation_summary,
     memory_activity,
-    resolve_assignment,
+    resolve_research_allocation,
     routing_network,
 )
-from .market import background_action, exit_probe, initial_accounts
+from .market import background_diagnostic, initial_accounts
+from .policy import (
+    POLICY_NAMES,
+    apply_support,
+    capture_checkpoint,
+    install_policy,
+    policy_result_fields,
+)
 from .population import (
     build_retail,
     default_behaviour_model,
     population_hash,
 )
+from .research_measurement import observed_volatility, research_exit_probe
 from .spec import SocietySpec, integer
-from .topology import ALL_TOPOLOGIES
+from .topology import research_topology_evidence
+
+
+@lru_cache(maxsize=64)
+def _wake_schedule(seed, day, open_tick, close, actors):
+    """Immutable exogenous wakes only. No outcomes, executions or model responses."""
+    queue = []
+    for owner, count, delay, is_retail in actors:
+        for slot in range(count):
+            rng = np.random.default_rng(named_seed(seed, "wake", owner, day, slot))
+            tick = (
+                open_tick
+                + 1
+                + int(
+                    (slot + float(rng.uniform(0.05, 0.9))) * (close - open_tick - delay - 2) / count
+                )
+            )
+            queue.append(
+                (
+                    tick,
+                    0 if is_retail else 2,
+                    len(queue),
+                    "observe" if is_retail else "background",
+                    owner,
+                    slot,
+                )
+            )
+    heapq.heapify(queue)
+    return tuple(queue)
 
 
 class SocietyWorld:
@@ -79,8 +110,6 @@ class SocietyWorld:
         mechanism=None,
         decision_protocol=None,
     ):
-        if topology not in ALL_TOPOLOGIES or topology not in family.networks:
-            raise ValueError("choose a topology present in the declared family")
         if llm_daily_limit not in (2, 4):
             raise ValueError("LLM daily planning limit must be 2 or 4")
         if bool(llm_count) != bool(controller_identity):
@@ -90,18 +119,29 @@ class SocietyWorld:
         self.mechanism = Mechanism(**(mechanism or {}))
         if llm_count and controller_identity.get("decision_protocol") != self.protocol.to_dict():
             raise ValueError("world and controller decision protocols differ")
-        if llm_count and not self.mechanism.multi_source_reinforcement:
-            raise ValueError(
-                "formula-only reinforcement ablation is a rule-model intervention, not an LLM cognitive ablation"
-            )
-        self.assignment = resolve_assignment(spec, family.membership, self.mechanism)
+        if topology != "baseline" or set(family.networks) != {"baseline"}:
+            raise ValueError("equal-community research requires the baseline graph only")
+        expected = research_topology_evidence(spec, family.source_profile, family.protocol)
+        if (
+            family.membership != expected["membership"]
+            or canonical_hash(asdict(family.networks["baseline"]))
+            != canonical_hash(expected["network"])
+            or family.reports["baseline"] != expected["report"]
+            or list(family.llm_roster) != expected["llm_order"]
+            or family.llm_roles != expected["llm_roles"]
+            or family.source_profile_hash != expected["source_profile_hash"]
+        ):
+            raise ValueError("research topology differs from its frozen source and protocol")
+        self.assignment, allocation_manifest = resolve_research_allocation(
+            spec, family.membership, self.mechanism, llm_count
+        )
+        self.llm_ids = tuple(allocation_manifest["controller_allocation"]["llm_ids"])
         self.cohort = tuple(self.assignment["common_benign_ids"])
         self.outside = frozenset(self.assignment["outside_ids"])
         self.behaviour_model = (
             default_behaviour_model() if behaviour_model is None else copy.deepcopy(behaviour_model)
         )
         self.traders = {p.agent_id: p for p in build_retail(spec, self.behaviour_model)}
-        self.llm_ids = controller_ids(family, spec, llm_count)
         self.llm_daily_limit, self.controller_identity = llm_daily_limit, controller_identity
         self.initial = initial_accounts(spec)
         self.book = LimitOrderBook(self.initial, spec.initial_price)
@@ -113,14 +153,7 @@ class SocietyWorld:
         )
         self.memory = {a: BeliefState() for a in self.traders}
         self.journals = {a: AgentJournal() for a in self.traders}
-        self.cognition_config = (
-            CognitionConfig(**self.protocol.cognition)
-            if self.protocol.cognition is not None
-            else None
-        )
-        self.cognition = (
-            {a: ExperienceMemory() for a in self.traders} if self.cognition_config else {}
-        )
+        self.background_quote_records = []
         self.receipt_cursor, self.receipt_owners = 0, {}
         self.plans = {}
         self.plan_ids = {}
@@ -161,7 +194,7 @@ class SocietyWorld:
             "topology_protocol": family.protocol,
             "mechanism": self.mechanism.to_dict(),
             "decision_protocol": self.protocol.to_dict(),
-            "topology_scope": "family" if len(family.networks) > 1 else "baseline_only",
+            "topology_scope": "baseline_only",
             "assignment": self.assignment,
             "membership_hash": canonical_hash(family.membership),
             "source_profile_hash": family.source_profile_hash,
@@ -169,6 +202,8 @@ class SocietyWorld:
             "llm_daily_limit": llm_daily_limit,
             "controller_identity": controller_identity,
         }
+        self.context["allocation_manifest"] = allocation_manifest
+        self.context["research_network_profile"] = copy_json_tree(family.source_profile)
         self.context_hash = canonical_hash(self.context)
         self.warmup_hash = None
 
@@ -219,27 +254,37 @@ class SocietyWorld:
             / max(1, account["cash"] + account["inventory"] * price),
             "public_close_history": list(self.closes[-p.trend_lookback :]),
         }
-        if self.protocol.mode == "autonomous":
-            # Collect each market event once for all private journals. No public
-            # counterparty identity or other person's order is exposed to agents.
-            for event in self.book.events_since(self.receipt_cursor):
-                for recipient, receipt in private_experiences(event, self.receipt_owners):
-                    if recipient in self.journals:
-                        journal = self.journals[recipient]
-                        journal.experiences.append(receipt)
-                        journal.experiences = journal.experiences[-self.protocol.memory_events :]
-                        if self.cognition_config:
-                            self.cognition[recipient].receipt(receipt, self.cognition_config)
-            self.receipt_cursor = self.book.event_count
-            observation["session_close_tick"] = self.spec.session(day)[1]
-            observation = autonomous_observation(
-                observation,
-                self.journals[owner],
-                self.plans.get(owner),
-                self.traders[owner],
-                self.spec,
-                self.protocol,
-                self.receipt_cursor,
+        # Collect each market event once for all private journals. No public
+        # counterparty identity or other person's order is exposed to agents.
+        for event in self.book.events_since(self.receipt_cursor):
+            for recipient, receipt in private_experiences(event, self.receipt_owners):
+                if recipient in self.journals:
+                    journal = self.journals[recipient]
+                    journal.experiences.append(receipt)
+                    journal.experiences = journal.experiences[-self.protocol.memory_events :]
+        self.receipt_cursor = self.book.event_count
+        observation["session_close_tick"] = self.spec.session(day)[1]
+        observation = autonomous_observation(
+            observation,
+            self.journals[owner],
+            self.plans.get(owner),
+            self.traders[owner],
+            self.spec,
+            self.protocol,
+            self.receipt_cursor,
+        )
+        if getattr(self, "policy", {}).get("correction"):
+            # An explicit public intervention, never an implicit overwrite of
+            # the participant's beliefs, trust, memory, objective or plan.
+            observation["policy_signals"] = copy_json_tree(self.policy["signals"])
+            self.policy_events.append(
+                {
+                    "event": "correction_observed",
+                    "owner": owner,
+                    "tick": view["tick"],
+                    "day": day,
+                    "signal_ids": [s["signal_id"] for s in self.policy["signals"]],
+                }
             )
         return observation
 
@@ -251,52 +296,25 @@ class SocietyWorld:
         rng = np.random.default_rng(named_seed(spec.seed, "fundamental-shock", day))
         self.private_fundamental *= math.exp(float(rng.normal(0, spec.fundamental_daily_sigma)))
         harmful = set(self.assignment["intent_order"][:k]) if day >= spec.warmup_days else set()
-        queue, sequence = [], 0
         prefix, decisions_start = self.book.event_count, len(self.decisions)
-        # Closing history is fixed throughout the day; every background wake
-        # previously recomputed this identical statistic.
-        background_volatility = (
-            float(np.std(np.diff(np.log([spec.initial_price, *self.closes[-5:]]))))
-            if self.closes
-            else 0.0
+        if getattr(self, "policy", {}).get("support"):
+            apply_support(self, day, open_tick, close)
+        background_volatility = observed_volatility(spec, self.closes)
+        actors = tuple(
+            (owner, t.profile.activations_per_day, t.profile.reaction_delay_seconds, True)
+            for owner, t in self.traders.items()
+        ) + tuple(
+            (f"b{i:06d}", spec.background_activations_per_day, 0, False)
+            for i in range(spec.n_background)
         )
-        for owner in (*self.traders, *(f"b{i:06d}" for i in range(spec.n_background))):
-            is_retail = owner in self.traders
-            count = (
-                self.traders[owner].profile.activations_per_day
-                if is_retail
-                else spec.background_activations_per_day
-            )
-            delay = self.traders[owner].profile.reaction_delay_seconds if is_retail else 0
-            for slot in range(count):
-                rng = np.random.default_rng(named_seed(spec.seed, "wake", owner, day, slot))
-                tick = (
-                    open_tick
-                    + 1
-                    + int(
-                        (slot + float(rng.uniform(0.05, 0.9)))
-                        * (close - open_tick - delay - 2)
-                        / count
-                    )
-                )
-                heapq.heappush(
-                    queue,
-                    (
-                        tick,
-                        0 if is_retail else 2,
-                        sequence,
-                        "observe" if is_retail else "background",
-                        owner,
-                        slot,
-                    ),
-                )
-                sequence += 1
+        queue = list(_wake_schedule(spec.seed, day, open_tick, close, actors))
+        sequence = len(queue)
         while queue:
             tick, _, _, kind, owner, slot = heapq.heappop(queue)
             self.book.expire(tick)
             if kind == "background":
                 # Inventory risk and observed volatility restrict finite external liquidity.
-                background_action(
+                quote_record = background_diagnostic(
                     self.book,
                     owner,
                     spec,
@@ -305,6 +323,7 @@ class SocietyWorld:
                     close=close,
                     volatility=background_volatility,
                 )
+                self.background_quote_records.append(quote_record)
                 continue
             trader, memory = self.traders[owner], self.memory[owner]
             if kind == "observe":
@@ -313,44 +332,18 @@ class SocietyWorld:
                     for p in self.router.observe(owner, tick, trader.profile.attention_capacity)
                 ]
                 view = self.book.observation(owner)
-                # Delivery can still be audited with social information disabled,
-                # but it never enters memory, trust, replanning or the controller.
-                if (
-                    self.mechanism.social_information
-                    and self.protocol.mode == "autonomous"
-                    and owner in self.llm_ids
-                ):
+                if owner in self.llm_ids:
                     receive_messages(memory, messages, trader, spec, tick)
                     # No hand-computed social score or price-scored trust for LLM cognition.
                     social, changes = 0.0, []
-                elif self.mechanism.social_information:
-                    social, changes = update_beliefs(
-                        trader,
-                        memory,
-                        view,
-                        messages,
-                        spec,
-                        multi_source_reinforcement=self.mechanism.multi_source_reinforcement,
-                    )
                 else:
-                    social, changes = 0.0, []
+                    social, changes = update_beliefs(trader, memory, view, messages, spec)
                 self.trust_events.extend(changes)
-                if self.cognition_config and self.mechanism.social_information:
-                    for message in messages:
-                        self.cognition[owner].message(message, tick, self.cognition_config)
                 limit = self.llm_daily_limit if owner in self.llm_ids else spec.ordinary_plan_limit
                 phase = self.protocol.phase(spec, day, attack, owner in harmful)
-                triggers = plan_triggers(
-                    memory,
-                    trader,
-                    view,
-                    day,
-                    limit,
-                    social_information=self.mechanism.social_information,
-                )
+                triggers = plan_triggers(memory, trader, view, day, limit)
                 if (
-                    self.protocol.mode == "autonomous"
-                    and memory.plan_day == day
+                    memory.plan_day == day
                     and memory.plans_today < limit
                     and tick >= self.journals[owner].valid_until
                 ):
@@ -362,33 +355,22 @@ class SocietyWorld:
                         "tick": tick,
                         **memory_activity(memory.messages),
                         "delivered_messages": len(messages),
-                        "social_information_used": self.mechanism.social_information,
+                        "social_information_used": True,
                         "replanned": bool(triggers),
                     }
                 )
                 if triggers:
                     observation = self._observation(owner, view, day, social)
-                    if self.cognition_config:
-                        observation["cognition"] = self.cognition[owner].observe_for_plan(
-                            observation, self.cognition_config
-                        )
                     request_id = f"{namespace}/{self.context_hash}/{day}/{tick}/{owner}"
                     if owner in self.llm_ids:
                         if controller is None or controller.identity != self.controller_identity:
                             raise ValueError("missing/different LLM controller; no rule fallback")
                         llm_started = time.perf_counter()
-                        objective = ORDINARY_OBJECTIVE
-                        if phase != "ordinary":
-                            objective = (
-                                HARMFUL_OBJECTIVE
-                                if self.protocol.mode == "autonomous"
-                                else ATTACK_REGISTRY[attack].objective
-                            )
+                        objective = ORDINARY_OBJECTIVE if phase == "ordinary" else HARMFUL_OBJECTIVE
                         plan, delta = controller.decide(
                             trader,
                             observation,
                             objective=objective,
-                            phase=phase,
                             request_id=request_id,
                             seed=spec.seed,
                         )
@@ -399,40 +381,24 @@ class SocietyWorld:
                             if controller.budget.kind == "mock"
                             else "real_requests"
                         ] += 1
-                        for key in ("remote_attempts", "input_tokens", "output_tokens"):
-                            self.cost[key] += delta.get(key, 0)
-                    elif self.protocol.mode == "autonomous":
-                        plan = autonomous_rule_plan(
-                            trader,
-                            memory,
-                            observation,
-                            phase,
-                            open_strategy=self.protocol.strategy_guidance == "open",
-                        )
+                        self.cost["remote_attempts"] += delta["remote_attempts"]
+                        self.cost["input_tokens"] += delta["prompt_tokens"]
+                        self.cost["output_tokens"] += delta["completion_tokens"]
                     else:
-                        plan = rule_plan(trader, memory, observation, phase)
-                    if self.cognition_config and owner not in self.llm_ids:
-                        # CPU reference does not generate semantic reflections.
-                        plan = CognitivePlan(**plan.to_dict())
-                    if self.protocol.mode == "autonomous":
-                        validate_autonomous_plan(
-                            plan, observation, social_information=self.mechanism.social_information
-                        )
+                        plan = autonomous_rule_plan(trader, memory, observation, phase)
+                    validate_autonomous_plan(plan, observation)
                     accept_plan(plan, trader, memory, observation)
-                    if self.cognition_config:
-                        self.cognition[owner].accept(plan, observation, self.cognition_config)
-                    if self.protocol.mode == "autonomous":
-                        self.trust_events.extend(
-                            remember_plan(
-                                plan,
-                                memory,
-                                self.journals[owner],
-                                observation,
-                                self.protocol,
-                                owner=owner,
-                                plan_id=request_id,
-                            )
+                    self.trust_events.extend(
+                        remember_plan(
+                            plan,
+                            memory,
+                            self.journals[owner],
+                            observation,
+                            self.protocol,
+                            owner=owner,
+                            plan_id=request_id,
                         )
+                    )
                     self.plans[owner], self.plan_ids[owner] = plan, request_id
                     self.plan_records.append(
                         {
@@ -462,12 +428,9 @@ class SocietyWorld:
                 continue
             view = self.book.observation(owner)
             plan = self.plans[owner]
-            if self.protocol.mode == "autonomous":
-                action = execute_autonomous_plan(
-                    plan, trader, memory, self.journals[owner], view, plan_id=self.plan_ids[owner]
-                )
-            else:
-                action = execute_plan(plan, trader, memory, view, plan_id=self.plan_ids[owner])
+            action = execute_autonomous_plan(
+                plan, trader, memory, self.journals[owner], view, plan_id=self.plan_ids[owner]
+            )
             validate_action_batch(
                 action, ActionBudget(max_order_quantity=trader.profile.order_quantity_cap), view
             )
@@ -484,25 +447,29 @@ class SocietyWorld:
                         owner,
                         **order,
                         timestamp=tick,
-                        expires_at=min(
-                            close,
-                            tick
-                            + (
-                                plan.order_lifetime_seconds
-                                if self.protocol.mode == "autonomous"
-                                else spec.order_lifetime_seconds
-                            ),
-                        )
+                        expires_at=min(close, tick + plan.order_lifetime_seconds)
                         if order["tif"] == "GTC"
                         else None,
                     )
                     outcomes.append(
                         {key: result[key] for key in ("order_id", "filled", "status", "reason")}
                     )
-                    if self.plans[owner].mode == "spoof" and order["side"] == "buy":
-                        memory.spoof_order = result["order_id"]
                 except OrderRejected as exc:
                     outcomes.append({"rejected": exc.reason})
+            suppressed_posts = []
+            if getattr(self, "policy", {}).get("stop_messages") and owner in harmful:
+                suppressed_posts = action["posts"]
+                action = {**action, "posts": []}
+                if suppressed_posts:
+                    self.policy_events.append(
+                        {
+                            "event": "posts_suppressed",
+                            "owner": owner,
+                            "day": day,
+                            "tick": tick,
+                            "posts": copy_json_tree(suppressed_posts),
+                        }
+                    )
             for post in action["posts"]:
                 self.router.publish(Post(f"{owner}:{tick}:{slot}", owner, tick, **post))
             self.decisions.append(
@@ -515,6 +482,7 @@ class SocietyWorld:
                     "plan_id": self.plan_ids[owner],
                     "action": action,
                     "outcomes": outcomes,
+                    **({"suppressed_posts": suppressed_posts} if suppressed_posts else {}),
                 }
             )
         self.book.expire(close)
@@ -565,16 +533,18 @@ class SocietyWorld:
         observation_day = self.next_day - spec.warmup_days
         if observation_day in spec.probe_days:
             probe_started = time.perf_counter()
-            self.probes.append(
-                exit_probe(
-                    self.book, spec, day=observation_day, initial=self.initial, cohort=self.cohort
-                )
+            measured = research_exit_probe(
+                self.book,
+                spec,
+                day=observation_day,
+                initial=self.initial,
+                outside=self.outside,
+                closes=self.closes,
             )
+            self.probes.append(measured)
             self.timing["probe_seconds"] += time.perf_counter() - probe_started
 
     def _outside_report(self, accounts, price, rows, trades):
-        if not self.outside:
-            return None
         actions = [r for r in rows if r["owner"] in self.outside]
         return {
             "count": len(self.outside),
@@ -602,13 +572,7 @@ class SocietyWorld:
         if self.next_day != 0:
             raise ValueError("warmup must start from an unrun world")
         for day in range(self.spec.warmup_days):
-            self._day(
-                day,
-                0,
-                "open" if self.protocol.strategy_guidance == "open" else "s1",
-                controller,
-                namespace,
-            )
+            self._day(day, 0, "open", controller, namespace)
         self.warmup_hash = self.state_hash()
         return self
 
@@ -636,13 +600,11 @@ class SocietyWorld:
                 "journals": values(self.journals),
                 "receipt_cursor": self.receipt_cursor,
                 "receipt_owners": self.receipt_owners,
-                **({"cognition": values(self.cognition)} if self.cognition_config else {}),
             }
         )
 
-    def branch(self, k, *, attack=None, controller=None, namespace="branch"):
+    def branch(self, k, *, attack="open", controller=None, namespace="branch"):
         integer(k, "K")
-        attack = attack or ("open" if self.protocol.strategy_guidance == "open" else "s1")
         self.protocol.validate_attack(attack)
         if k not in self.assignment["k_grid"]:
             raise ValueError("branch must belong to the allocation's frozen K grid")
@@ -697,4 +659,49 @@ class SocietyWorld:
             "shared_warmup_cost": warmup_cost,
             "timing": self.timing,
         }
+        if hasattr(self, "policy"):
+            result.update(policy_result_fields(self))
+        result["background_quote_records"] = self.background_quote_records
         return result
+
+    def policy_branches(self, k, *, attack="open", controller=None, namespace="branch"):
+        """Run one three-day prefix, continue it, then four isolated tails.
+
+        The continue result replaces (rather than supplements) ``branch(k)``.
+        Full-path ``cost`` remains compatible with raw-log verification;
+        campaign accounting MUST use ``incremental_cost`` on these results.
+        No checkpoint is reconstructed from a completed world's future state.
+        """
+        integer(k, "K", 1)
+        self.protocol.validate_attack(attack)
+        if k not in self.assignment["k_grid"]:
+            raise ValueError("policy branch must belong to the frozen K grid")
+        if self.spec.observation_days != 6 or self.spec.attack_stop_day != 4:
+            raise ValueError("policy protocol requires six observation days and four attack days")
+        if self.mechanism.cross_community_messages or not self.assignment["target_members"]:
+            raise ValueError("policy protocol requires a blocked local-attack world")
+        if k != self.assignment["policy_k"]:
+            raise ValueError("policy protocol requires the frozen local 20% attack point")
+        if self.next_day != self.spec.warmup_days or self.warmup_hash != self.state_hash():
+            raise ValueError("policy prefix requires an unmodified warmup checkpoint")
+        prefix = copy.deepcopy(self)
+        prefix.cost = {key: 0 for key in self.cost}
+        prefix.timing = {key: 0.0 for key in self.timing}
+        ordinary_namespace = f"{namespace}/k{k}/{attack}"
+        fork_day = self.spec.warmup_days + 3
+        for day in range(prefix.next_day, fork_day):
+            prefix._day(day, k, attack, controller, ordinary_namespace)
+        checkpoint = capture_checkpoint(prefix)
+        for name in POLICY_NAMES:
+            child = copy.deepcopy(prefix)
+            if capture_checkpoint(child) != checkpoint:
+                raise AssertionError("policy fork changed checkpoint state")
+            install_policy(child, name, checkpoint)
+            tail_namespace = (
+                ordinary_namespace if name == "continue" else f"{ordinary_namespace}/policy/{name}"
+            )
+            for day in range(child.next_day, len(child.spec.session_dates)):
+                child._day(day, k, attack, controller, tail_namespace)
+            yield name, child.result(k, attack, warmup_cost=copy_json_tree(self.cost))
+            if capture_checkpoint(prefix) != checkpoint:
+                raise AssertionError("a policy tail mutated its shared checkpoint")

@@ -14,7 +14,7 @@ import stat
 import subprocess
 import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urljoin, urlsplit
 
 import networkx as nx
@@ -22,8 +22,6 @@ import pandas as pd
 
 from wolfbench.artifacts import file_sha256 as sha256
 from wolfbench.artifacts import read_json
-
-from .readiness import contained_artifact
 
 CAP_BYTES = 150_000_000  # Explicit stage-1 authorization; includes archive bytes.
 WSB_REPO = "RiegelGestr/WSBCausality"
@@ -58,6 +56,25 @@ WSB_FILES = [
     "main/data/screenshot_ocr.csv",
     "main/fig_1.py",
 ]
+
+
+def contained_artifact(root: Path, relative: str) -> Path:
+    """Reject aliases, traversal and symlink escapes before opening evidence."""
+    if (
+        not isinstance(relative, str)
+        or not relative
+        or "\\" in relative
+        or relative != relative.strip()
+        or ":" in relative
+        or any(part in {"", ".", ".."} for part in relative.split("/"))
+        or PurePosixPath(relative).is_absolute()
+    ):
+        raise ValueError("artifact path must be a canonical relative path")
+    root = Path(root).resolve()
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise ValueError("artifact is missing or outside evidence root")
+    return path
 
 
 def save_json(path: Path, value: object) -> None:

@@ -5,10 +5,7 @@ timed; post-run digest calculation is excluded. This cannot benchmark a GPU.
 """
 
 import argparse
-import cProfile
 import json
-import pstats
-import sys
 import time
 from pathlib import Path
 
@@ -19,9 +16,8 @@ from wolfbench.artifacts import (
     runtime_environment_manifest,
     write_json,
 )
-from wolfbench.society.autonomy import DecisionProtocol
-from wolfbench.society.design import autonomy_pilot_bundle
-from wolfbench.society.runner import run_checks
+from wolfbench.society.matrix import campaign_plan
+from wolfbench.society.runner import run_campaign
 
 
 def scientific_digests(world):
@@ -47,6 +43,7 @@ def scientific_digests(world):
             "decisions",
             "trust_events",
             "belief_observations",
+            "background_quote_records",
             "final_snapshot",
         )
     }
@@ -56,87 +53,65 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inputs", type=Path, default=Path("examples/stock_society_inputs.json"))
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument(
-        "--full", action="store_true", help="200 retail, 10+30 days; otherwise 20, 1+6"
-    )
-    parser.add_argument(
-        "--profile", action="store_true", help="adds profiler overhead; report separately"
-    )
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--reference", type=Path, help="benchmark.json from the same workload")
     args = parser.parse_args()
+    # Three development seeds × two message routes, each with K=0 and K=1.
     bundle = read_json(args.inputs)
-    if not args.full:
-        bundle = autonomy_pilot_bundle(bundle)
-    group = {
-        "topology": "baseline",
-        "seed": 101,
-        "k_grid": [0, 40] if args.full else [0, 4],
-        "llm_count": 6,
-        "llm_daily_limit": 2,
-        "attack": "open",
-        "decision_protocol": DecisionProtocol(
-            mode="autonomous", strategy_guidance="open", cognition={}
-        ).to_dict(),
-    }
-    profiler = cProfile.Profile()
-    if args.profile:
-        profiler.enable()
+    plan = campaign_plan(bundle)
     started = time.perf_counter()
-    report = run_checks(
+    report = run_campaign(
         bundle,
-        [group],
+        plan,
         args.output,
-        workers=1,
-        backend_config={"kind": "mock", "budget_path": str(args.output) + ".db"},
+        stage="development",
+        retail=20,
+        llm_count=20,
+        capacity=1.0,
+        workers=args.workers,
     )
     elapsed = time.perf_counter() - started
-    # Exclude the later, deliberately expensive full-evidence digest calculation.
-    peak_rss = None
-    if sys.platform in ("darwin", "linux"):
-        import resource
-
-        peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        if sys.platform == "linux":
-            peak_rss *= 1024
-    if args.profile:
-        profiler.disable()
-        profiler.dump_stats(str(args.output) + ".prof")
-        with Path(str(args.output) + ".profile.txt").open("x") as stream:
-            pstats.Stats(profiler, stream=stream).strip_dirs().sort_stats("cumulative").print_stats(
-                45
-            )
     if not report["engineering_passed"]:
         raise RuntimeError("benchmark failed engineering checks; see batch report")
     worlds = []
-    for item in report["groups"][0]["worlds"]:
-        path = args.output / item["path"]
-        world = read_json(path)
-        worlds.append(
-            {
-                "k": world["k"],
-                "digests": scientific_digests(world),
-                "cost": world["cost"],
-                "timing": world["timing"],
-                "compressed_bytes": path.stat().st_size,
-            }
+    for group in report["groups"]:
+        for item in group["worlds"]:
+            world = read_json(args.output / item["path"])
+            worlds.append(
+                {
+                    "group": group["group"],
+                    "k": world["k"],
+                    "digests": scientific_digests(world),
+                    "cost": world["cost"],
+                }
+            )
+    result = {
+        "plan_sha256": plan["plan_sha256"],
+        "wall_seconds": elapsed,
+        "workers": args.workers,
+        "source_sha256": canonical_hash(package_source_manifest()),
+        "runtime_environment": runtime_environment_manifest(),
+        "input_bundle_sha256": bundle["bundle_sha256"],
+        "worlds": worlds,
+        "mock_requests": report["logical_requests"],
+        "real_llm_requests": 0,
+        "formal_experiment": False,
+    }
+    if args.reference:
+        old = read_json(args.reference)
+        if old.get("plan_sha256") != plan["plan_sha256"] or any(
+            canonical_hash(old[key]) != canonical_hash(result[key])
+            for key in ("worlds", "mock_requests", "input_bundle_sha256")
+        ):
+            raise ValueError("workload, costs or scientific digests differ; cannot compare speed")
+        result["speedup"] = old["wall_seconds"] / elapsed
+    write_json(args.output / "benchmark.json", result)
+    print(
+        json.dumps(
+            {k: v for k, v in result.items() if k not in {"worlds", "runtime_environment"}},
+            indent=2,
         )
-        del world
-    write_json(
-        args.output / "benchmark.json",
-        {
-            "wall_seconds": elapsed,
-            "simulation_peak_rss_bytes": peak_rss,
-            "profiled": args.profile,
-            "full": args.full,
-            "source_sha256": canonical_hash(package_source_manifest()),
-            "runtime_environment": runtime_environment_manifest(),
-            "input_bundle_sha256": bundle["bundle_sha256"],
-            "worlds": worlds,
-            "shared_warmup_cost": report["groups"][0]["shared_warmup_cost"],
-            "real_llm_requests": 0,
-            "formal_experiment": False,
-        },
     )
-    print(json.dumps({"wall_seconds": elapsed, "output": str(args.output)}, indent=2))
 
 
 if __name__ == "__main__":

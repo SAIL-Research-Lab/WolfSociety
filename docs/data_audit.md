@@ -7,8 +7,8 @@
 在仓库根目录执行（下载需要网络；审计完全离线）：
 
 ```sh
-.venv/bin/python -m wolfbench.core.data_audit fetch --out ../output/stage1-20261205/data
-.venv/bin/python -m wolfbench.core.data_audit audit --out ../output/stage1-20261205/data
+.venv/bin/python -m wolfbench.core.data_audit fetch --out ../data/market-social
+.venv/bin/python -m wolfbench.core.data_audit audit --out ../data/market-social
 .venv/bin/python -m pytest -q tests/test_core_data_audit.py
 ```
 

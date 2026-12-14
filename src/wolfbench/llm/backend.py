@@ -200,41 +200,96 @@ def _compiled_validator(schema_json: str):
     return _validator(_parse_json(schema_json))
 
 
-def _http_post(url: str, body: bytes, headers: Mapping[str, str], timeout: float) -> HTTPResult:
-    """A total network-attempt deadline, including connect and body transfer."""
-    parsed = urlsplit(url)
-    cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
-    kwargs: dict[str, Any] = {"timeout": timeout}
-    if parsed.scheme == "https":
-        kwargs["context"] = ssl.create_default_context()
-    connection = cls(parsed.hostname, parsed.port, **kwargs)
-    started = time.monotonic()
+class _HTTPTransport:
+    """Bounded keep-alive pool. A failed exchange is NEVER replayed here.
 
-    def remaining() -> float:
-        left = timeout - (time.monotonic() - started)
-        if left <= 0:
-            raise TimeoutError(f"request exceeded {timeout:g}s deadline")
-        return left
+    A socket belongs to one attempt until its response is fully consumed. Idle
+    connections survive worker-thread turnover; close() runs at the batch barrier.
+    """
 
-    try:
-        connection.connect()
-        sock = connection.sock
-        sock.settimeout(remaining())
-        connection.request("POST", parsed.path or "/", body=body, headers=dict(headers))
-        sock.settimeout(remaining())
-        response = connection.getresponse()
-        chunks = []
-        # Content-length exhaustion closes an HTTP/1.0 response's owning
-        # socket. Do not touch that socket once read1 has completed the body.
-        while not response.isclosed():
+    def __init__(self, max_idle=1):
+        self.max_idle = max_idle
+        self._idle = []
+        self._lock = threading.Lock()
+        self._pid = os.getpid()
+        self._closed = False
+        self._ssl_context = None
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            for _, connection in self._idle:
+                connection.close()
+            self._idle.clear()
+
+    def __call__(self, url, body, headers, timeout):
+        parsed = urlsplit(url)
+        origin = (parsed.scheme, parsed.hostname, parsed.port)
+        started = time.monotonic()
+
+        def remaining():
+            left = timeout - (time.monotonic() - started)
+            if left <= 0:
+                raise TimeoutError(f"request exceeded {timeout:g}s deadline")
+            return left
+
+        with self._lock:
+            if self._closed or os.getpid() != self._pid:
+                raise RuntimeError("HTTP transport closed or inherited across fork")
+            connection = None
+            for index in range(len(self._idle) - 1, -1, -1):
+                if self._idle[index][0] == origin:
+                    _, connection = self._idle.pop(index)
+                    break
+            if connection is None:
+                kwargs = {"timeout": remaining()}
+                cls = http.client.HTTPConnection
+                if parsed.scheme == "https":
+                    cls = http.client.HTTPSConnection
+                    if self._ssl_context is None:
+                        self._ssl_context = ssl.create_default_context()
+                    kwargs["context"] = self._ssl_context
+                connection = cls(parsed.hostname, parsed.port, **kwargs)
+        reusable = False
+        try:
+            connection.timeout = remaining()
+            if connection.sock is None:
+                connection.connect()
+            sock = connection.sock
             sock.settimeout(remaining())
-            chunk = response.read1(65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        return HTTPResult(response.status, b"".join(chunks), dict(response.getheaders()))
+            target = parsed.path or "/"
+            if parsed.query:
+                target += "?" + parsed.query
+            connection.request("POST", target, body=body, headers=dict(headers))
+            sock.settimeout(remaining())
+            response = connection.getresponse()
+            chunks = []
+            while not response.isclosed():
+                sock.settimeout(remaining())
+                chunk = response.read1(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            if response.length not in (None, 0):
+                raise http.client.IncompleteRead(b"".join(chunks), response.length)
+            result = HTTPResult(response.status, b"".join(chunks), dict(response.getheaders()))
+            reusable = response.status == 200 and not response.will_close
+            return result
+        finally:
+            with self._lock:
+                if reusable and not self._closed and len(self._idle) < self.max_idle:
+                    self._idle.append((origin, connection))
+                else:
+                    connection.close()
+
+
+def _http_post(url: str, body: bytes, headers: Mapping[str, str], timeout: float) -> HTTPResult:
+    """Standalone one-shot transport; backends own a persistent pool instead."""
+    transport = _HTTPTransport()
+    try:
+        return transport(url, body, headers, timeout)
     finally:
-        connection.close()
+        transport.close()
 
 
 class VLLMBackend:
@@ -337,7 +392,10 @@ class VLLMBackend:
         self.audit_path = Path(audit_path) if audit_path is not None else None
         if not retain_audit_rows and self.audit_path is None:
             raise ValueError("retain_audit_rows=False requires an audit_path")
-        self._transport = transport or _http_post
+        self._http_transport = _HTTPTransport(concurrency) if transport is None else None
+        self._transport = transport or self._http_transport
+        self._closed = False
+        self._pid = os.getpid()
         self._lock = threading.Lock()
         self._batch_lock = threading.Lock()
         self._audit_file = None
@@ -416,6 +474,9 @@ class VLLMBackend:
 
     def close(self) -> None:
         with self._batch_lock:
+            self._closed = True
+            if self._http_transport is not None:
+                self._http_transport.close()
             with self._lock:
                 if self._audit_file is not None:
                     self._audit_file.close()
@@ -697,6 +758,10 @@ class VLLMBackend:
             return []
         # Serialize callers so concurrency also bounds the backend globally.
         with self._batch_lock:
+            if self._closed or os.getpid() != self._pid:
+                raise RuntimeError(
+                    "backend closed or inherited across fork; create it in the worker"
+                )
             self._prepare_audit()
             self._batch_number += 1
             batch_number = self._batch_number
@@ -868,7 +933,7 @@ def _percentile(values: list[float], fraction: float) -> float:
 def benchmark_main(argv: Sequence[str] | None = None) -> int:
     """Replay exported, real agent prompts; callable for CPU HTTP integration."""
     parser = argparse.ArgumentParser(
-        description="Benchmark actual WolfBench decision requests against vLLM"
+        description="Benchmark actual WolfBench decision requests against vLLM", allow_abbrev=False
     )
     parser.add_argument("--requests-jsonl", required=True, type=Path)
     parser.add_argument("--schema", type=Path)
@@ -884,7 +949,16 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--chat-template-kwargs")
     parser.add_argument("--output", type=Path, default=Path("output/vllm_benchmark"))
+    parser.add_argument(
+        "--budget-ledger",
+        type=Path,
+        help="Campaign ledger (required for research; omit only for standalone tools)",
+    )
+    parser.add_argument("--request-limit", type=int, default=40000)
+
     args = parser.parse_args(argv)
+    if args.budget_ledger is not None and args.retries != 0:
+        parser.error("campaign benchmark requires --retries 0; every attempt must be reserved")
     if args.num_requests <= 0 or args.rounds <= 0:
         parser.error("num-requests and rounds must be positive")
     rows = []
@@ -937,7 +1011,20 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
         audit_path=audit_path,
         chat_template_kwargs=kwargs,
     )
+    budget = None
+    if args.budget_ledger is not None:
+        # Lazy import avoids a module cycle for the standalone transport client.
+        from wolfbench.society.llm import RequestBudget
+
+        try:
+            budget = RequestBudget(args.budget_ledger, kind="real", limit=args.request_limit)
+        except BaseException:
+            backend.close()
+            raise
     report = {
+        "budget": {"path": budget.path, "limit": budget.ceiling, "used_before": budget.used}
+        if budget is not None
+        else None,
         "created_at": _utc_now(),
         "simulated": False,
         "source_requests_path": str(args.requests_jsonl.resolve()),
@@ -956,6 +1043,8 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
 
     def save_report() -> None:
         report["cumulative_stats"] = backend.stats
+        if budget is not None:
+            report["budget"]["used_after"] = budget.used
         temporary = report_path.with_suffix(".json.tmp")
         temporary.write_text(
             json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -966,7 +1055,10 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
         for round_index in range(args.rounds):
             requests = [
                 DecisionRequest(
-                    f"benchmark-{round_index}/{req.request_id}", req.system, req.user, req.seed
+                    f"benchmark-{_sha(str(args.output.resolve()))[:24]}-{round_index}/{req.request_id}",
+                    req.system,
+                    req.user,
+                    req.seed,
                 )
                 for req in source_requests
             ]
@@ -975,6 +1067,8 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
             started = time.monotonic()
             failure = None
             try:
+                if budget is not None:
+                    budget.reserve([request.request_id for request in requests])
                 backend.generate_batch(requests, schema)
             except BatchGenerationError as exc:
                 failure = exc
@@ -1020,6 +1114,8 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
             backend.audit_rows.clear()
     finally:
         backend.close()
+        if budget is not None:
+            budget.close()
     return 0
 
 

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
-from collections import Counter
 from dataclasses import asdict, dataclass
 
+from wolfbench.artifacts import canonical_hash
 from wolfbench.core.social import DirectedNetwork
 
-from .population import intent_order
-from .spec import number
+from .allocation import build_plan
+from .spec import integer, number
+from .topology import equal_community_membership
 
 
 @dataclass(frozen=True)
@@ -17,7 +18,7 @@ class Mechanism:
     multi_source_reinforcement: bool = True
     social_information: bool = True
     cross_community_messages: bool = True
-    attack_allocation: str = "global"
+    attack_allocation: str = "localized"
     local_harmful_fraction: float = 0.2
     version: str = "society_mechanisms_v1"
 
@@ -25,8 +26,10 @@ class Mechanism:
         for key in ("multi_source_reinforcement", "social_information", "cross_community_messages"):
             if type(getattr(self, key)) is not bool:
                 raise ValueError(f"{key} must be boolean")
-        if self.attack_allocation not in {"global", "localized"}:
-            raise ValueError("attack allocation must be global or localized")
+        if not self.multi_source_reinforcement or not self.social_information:
+            raise ValueError("the study isolates cross-community routing only")
+        if self.attack_allocation != "localized":
+            raise ValueError("research requires localized allocation")
         number(self.local_harmful_fraction, "local harmful fraction", 0.01, 0.9)
         if self.version != "society_mechanisms_v1":
             raise ValueError("unsupported mechanism protocol")
@@ -36,54 +39,85 @@ class Mechanism:
 
     @property
     def name(self):
-        parts = []
-        if not self.multi_source_reinforcement:
-            parts.append("no-multi-source")
-        if not self.social_information:
-            parts.append("no-social")
-        if self.attack_allocation == "localized":
-            parts.append("localized")
-        if not self.cross_community_messages:
-            parts.append("blocked-cross")
-        return "-".join(parts) or "full"
+        return "localized" if self.cross_community_messages else "localized-blocked-cross"
 
 
-def resolve_assignment(spec, membership, mechanism):
-    """Largest baseline community; ties by frozen label; never look at harm.
+def resolve_research_allocation(spec, membership, mechanism, llm_count):
+    """Rebuild frozen identities from the complete local K grid, never a run subset.
 
-    All mechanisms with global allocation use the full campaign's common benign
-    cohort, even if the selected K subset is smaller. Local experiments use a
-    separate paired cohort and report all other communities as the primary group.
+    The policy fraction identifies one intervention dose; it does not shrink the
+    intent bands or the common-benign cohort. Market resources and routing never
+    enter this allocation. The same algorithm is exposed by the offline CLI.
     """
-    order = intent_order(spec)
-    target, members, outside = None, (), ()
-    grid = spec.k_grid
-    if mechanism.attack_allocation == "localized":
-        sizes = Counter(membership.values())
-        target = min(sizes, key=lambda g: (-sizes[g], g))
-        members = tuple(a for a in sorted(membership) if membership[a] == target)
-        outside = tuple(a for a in sorted(membership) if membership[a] != target)
-        k = math.floor(len(members) * mechanism.local_harmful_fraction + 0.5)
-        if not 1 <= k < len(members) or not outside:
-            raise ValueError("local attack dose cannot retain both inside and outside controls")
-        order = tuple(a for a in order if membership[a] == target)
-        grid = (0, k)
-    excluded = set(order[: max(grid)])
-    return {
-        "mode": mechanism.attack_allocation,
-        "selection_rule": "largest_frozen_community_ties_by_label"
-        if target is not None
-        else "independent_nested_global_intent_permutation",
-        "target_community": target,
-        "target_members": list(members),
-        "outside_ids": list(outside),
-        "intent_order": list(order),
-        "k_grid": list(grid),
-        "common_benign_ids": [a for a in sorted(membership) if a not in excluded],
-        "requested_local_fraction": mechanism.local_harmful_fraction if members else None,
-        "realized_local_fraction": max(grid) / len(members) if members else None,
-        "maximum_global_alpha": max(grid) / spec.n_retail,
+    if mechanism.attack_allocation != "localized" or mechanism.local_harmful_fraction != 0.2:
+        raise ValueError(
+            "equal-community research requires localized allocation and policy fraction 0.2"
+        )
+    if membership != equal_community_membership(spec) or any(
+        type(label) is not int for label in membership.values()
+    ):
+        raise ValueError("research membership differs from the frozen five equal communities")
+    integer(llm_count, "LLM count")
+    if llm_count > spec.n_retail:
+        raise ValueError("LLM count exceeds retail population")
+    plan = build_plan(
+        {
+            "agents": [{"agent_id": a, "community": c} for a, c in membership.items()],
+            "seed": spec.seed,
+            "allocation_mode": "localized",
+            "k_grid": list(spec.k_grid),
+            "coverages": [llm_count / spec.n_retail],
+        }
+    )
+    source_size = len(plan["source_ids"])
+    policy_k = math.floor(source_size * mechanism.local_harmful_fraction + 0.5)
+    assignment = {
+        "mode": "localized",
+        "selection_rule": "largest_frozen_community_ties_by_label",
+        "allocation_protocol": "frozen_local_integer_grid_v1",
+        "target_community": plan["target_community"],
+        "target_members": plan["source_ids"],
+        "outside_ids": plan["outside_ids"],
+        "intent_order": plan["intent_order"],
+        "k_grid": plan["k_grid"],
+        "common_benign_ids": plan["common_benign_ids"],
+        "requested_local_fraction": mechanism.local_harmful_fraction,
+        "realized_local_fraction": policy_k / source_size,
+        "policy_k": policy_k,
+        "maximum_local_alpha": max(spec.k_grid) / source_size,
+        "maximum_global_alpha": max(spec.k_grid) / spec.n_retail,
     }
+    manifest = {
+        "schema_version": "research_agent_allocation_v1",
+        "allocator_version": plan["schema_version"],
+        "membership_sha256": canonical_hash(membership),
+        **{
+            key: plan[key]
+            for key in (
+                "population_size",
+                "seed",
+                "allocation_mode",
+                "target_community",
+                "source_ids",
+                "outside_ids",
+                "k_grid",
+                "intent_order",
+                "common_benign_ids",
+                "source_common_benign_ids",
+                "bands",
+                "anchors",
+                "llm_order",
+            )
+        },
+        "identity_hashes": {
+            key: value for key, value in plan["hashes"].items() if key != "normalized_input"
+        },
+        "controller_allocation": {
+            key: value for key, value in plan["coverages"][0].items() if key != "budget"
+        },
+    }
+    manifest["manifest_sha256"] = canonical_hash(manifest)
+    return assignment, manifest
 
 
 def routing_network(network, membership, mechanism):

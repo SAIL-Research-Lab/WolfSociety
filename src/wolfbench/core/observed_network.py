@@ -1,4 +1,4 @@
-"""Lossless observed-retweet adapter with an explicit exposure hypothesis."""
+"""Read observed repost counts for the network structure profile."""
 
 from __future__ import annotations
 
@@ -9,15 +9,12 @@ from decimal import Decimal, InvalidOperation
 from io import StringIO
 from pathlib import Path
 
-from .social import DirectedNetwork, Edge
-
 
 @dataclass(frozen=True)
 class ObservedRetweetNetwork:
     source_sha256: str
     edges: tuple[tuple[str, str, int], ...]
     sampling: str = "published_largest_weak_component_not_complete_population"
-    date: str | None = None
     dropped_self_loops: int = 0
 
     def __post_init__(self):
@@ -34,8 +31,6 @@ class ObservedRetweetNetwork:
             raise ValueError("source must have a SHA-256 digest")
         if not isinstance(self.sampling, str) or not self.sampling.strip():
             raise ValueError("sampling description must be a nonempty string")
-        if self.date is not None and (not isinstance(self.date, str) or not self.date.strip()):
-            raise ValueError("date must be a nonempty string or None")
         if not self.edges or any(
             len(e) != 3
             or not all(isinstance(v, str) and v for v in e[:2])
@@ -47,44 +42,6 @@ class ObservedRetweetNetwork:
         pairs = [(s, t) for s, t, _ in self.edges]
         if len(set(pairs)) != len(pairs) or any(s == t for s, t in pairs):
             raise ValueError("duplicate or self edges require explicit transformation")
-
-    @property
-    def nodes(self):
-        return tuple(
-            sorted({node for source, target, _ in self.edges for node in (source, target)})
-        )
-
-    def exposure_hypothesis(
-        self, *, probability: float, assumption: str
-    ) -> tuple[DirectedNetwork, dict]:
-        """Observed forwarding does not establish exposure or endorsement.
-
-        Reusing these directed edges for potential exposure is an explicit
-        structural sensitivity condition, not a calibrated information graph.
-        Weights are forwarding counts and never silently become probabilities.
-        """
-        if not isinstance(assumption, str) or not assumption.strip():
-            raise ValueError("an explicit retweet-to-exposure modelling assumption is required")
-        mapping = {source_id: f"p{i:06d}" for i, source_id in enumerate(self.nodes)}
-        edges = tuple(
-            Edge(mapping[source], mapping[target], probability) for source, target, _ in self.edges
-        )
-        provenance = f"observed_retweet_proxy_uncalibrated;sha256={self.source_sha256};assumption={assumption}"
-        network = DirectedNetwork(tuple(mapping.values()), edges, provenance)
-        evidence = {
-            "source_sha256": self.source_sha256,
-            "node_id_mapping": mapping,
-            "observed_edges_with_counts": [list(e) for e in self.edges],
-            "observed_semantics": "original_author_to_retweeter",
-            "sampling": self.sampling,
-            "date": self.date,
-            "dropped_self_loops": self.dropped_self_loops,
-            "exposure_probability": probability,
-            "assumption": assumption,
-            "calibrated": False,
-            "population_warning": "simulated N is not a measured complete human-community denominator",
-        }
-        return network, evidence
 
 
 def load_retweet_edges(path: Path, *, drop_self_loops: bool = False) -> ObservedRetweetNetwork:
