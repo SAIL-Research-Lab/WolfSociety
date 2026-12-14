@@ -1,19 +1,30 @@
 """Price/time-bounded seller probes and quotation-trigger provenance."""
 
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
-from test_research_allocation import study_spec
+from test_research_allocation import family, study_spec
 
 from wolfbench.artifacts import canonical_hash
-from wolfbench.core.market import LimitOrderBook
+from wolfbench.core.market import LimitOrderBook, OrderRejected
+from wolfbench.society import runtime
+from wolfbench.society.market import initial_accounts
 from wolfbench.society.research_measurement import (
+    _replay_prefix,
     background_diagnostic,
+    intraday_measurement,
+    intraday_tick,
+    natural_sell_outcomes,
+    observed_volatility,
     research_exit_probe,
     seller_cohort,
+    verify_intraday,
     verify_quote_records,
     verify_research_probe,
 )
+from wolfbench.society.topology import fit_network_profile
+from wolfbench.society.validation import _effect_contrast, paired_metrics, verify_result
 
 
 def case(bid_price=9900, empty=False):
@@ -45,6 +56,7 @@ def case(bid_price=9900, empty=False):
 
 def test_other_retail_bids_survive_and_fills_respect_floor_and_window():
     spec, _, _, probe, _, outside, oid = case()
+    assert probe["role"] == "secondary_post_close_stress"
     assert len(probe["cohort"]) == len(outside) // 4 == 4
     assert sum(probe["filled"].values()) == 160
     assert probe["unfilled_fraction"] == 0
@@ -118,3 +130,175 @@ def test_volatility_halt_and_prior_cancellation_are_separate_observed_triggers()
     forged["before_account"]["available_cash"] += 1
     with pytest.raises(ValueError, match="resources"):
         verify_quote_records([forged], book.events, initial=initial)
+
+
+def test_intraday_cutoff_uses_only_live_bids_and_replenishes_only_the_residual():
+    spec = study_spec()
+    outside = [f"p{i:06d}" for i in range(4, 20)]
+    sellers = seller_cohort(spec, outside)
+    initial = initial_accounts(spec)
+    book = LimitOrderBook(initial, spec.initial_price)
+    day3, tick = intraday_tick(spec, 3), intraday_tick(spec, 6)
+    assert tick == spec.session(6)[1] - 1800
+    assert intraday_tick(spec, 2) is None
+    with pytest.raises(ValueError, match="before the close"):
+        intraday_tick(replace(spec, probe_rounds=31), 6)
+    book.submit("p000000", "buy", 7, 9800, timestamp=day3, expires_at=day3 + 10)
+    pre = intraday_measurement(book, spec, day=3, outside=outside, closes=[10000] * 3)
+    assert pre["features"]["executable_bid_quantity"] == 7
+    assert "replenished_unfilled_fraction" not in pre
+    book.submit("p000000", "buy", 20, 9900, timestamp=tick - 1, expires_at=tick + 1)
+    book.submit("p000001", "buy", 50, 9799, timestamp=tick - 1)
+    book.submit("p000002", "buy", 160, 10000, timestamp=tick - 1, expires_at=tick)
+    book.submit(sellers[0], "buy", 20, 10050, timestamp=tick - 1)
+    book.submit(sellers[1], "sell", 100, 10500, timestamp=tick - 1)
+    book.submit("b000000", "buy", 10, 9900, timestamp=tick - 1)
+    before = book.snapshot(), book.events
+    measured = intraday_measurement(book, spec, day=6, outside=outside, closes=[10000] * 6)
+    assert (book.snapshot(), book.events) == before
+    features = measured["features"]
+    assert features["retail_bid_quantity"] == 20
+    assert features["background_bid_quantity"] == 10
+    assert features["executable_bid_quantity"] == 30
+    assert sum(measured["effective_demand"].values()) == 160
+    assert measured["static_unfilled_fraction"] == 130 / 160
+    assert measured["replenished_unfilled_quantity"] < 130
+    assert measured["llm_calls"] == 0
+    assert measured["end_tick"] == tick + 60 * spec.probe_rounds
+    with pytest.raises(ValueError, match="prior closes"):
+        intraday_measurement(book, spec, day=6, outside=outside, closes=[10000] * 7)
+    book.submit("p000003", "buy", 160, 12000, timestamp=tick + 1)
+    assert book.last_price == 10500
+    with pytest.raises(ValueError, match="scheduled prefix"):
+        intraday_measurement(book, spec, day=6, outside=outside, closes=[10000] * 6)
+    daily = [{"close": 10000, "intraday": None} for _ in range(7)]
+    daily[3]["intraday"], daily[6]["intraday"], daily[6]["close"] = pre, measured, book.last_price
+    result = {"daily": daily, "initial_accounts": initial, "market_events": book.events}
+    verify_intraday(result, spec, outside)
+    altered_tail = deepcopy(result)
+    altered_tail["market_events"][-1]["remaining"] += 1
+    with pytest.raises(ValueError, match="ledger replay"):
+        verify_intraday(altered_tail, spec, outside)
+    measured["replenished_unfilled_fraction"] = 0.1234
+    with pytest.raises(ValueError, match="intraday"):
+        verify_intraday(result, spec, outside)
+
+
+def test_intraday_zero_demand_is_missing_and_halted_quotes_cannot_create_liquidity():
+    spec = study_spec()
+    outside = [f"p{i:06d}" for i in range(4, 20)]
+    initial = initial_accounts(spec)
+    for inventory in (100, 0):
+        for owner in seller_cohort(spec, outside):
+            initial[owner]["inventory"] = inventory
+        measured = intraday_measurement(
+            LimitOrderBook(initial, spec.initial_price),
+            spec,
+            day=6,
+            outside=outside,
+            closes=[10000, 20000] * 3,
+        )
+        assert measured["unavailable_holdings"] == (0 if inventory else 160)
+        assert measured["static_unfilled_fraction"] == (1 if inventory else None)
+        assert measured["replenished_unfilled_fraction"] == (1 if inventory else None)
+        assert measured["background_rule_counts"] == {"halt_volatility": spec.probe_rounds * 2}
+
+
+def test_natural_sells_separate_partial_fills_censoring_rejections_and_absence():
+    book = LimitOrderBook({a: {"cash": 10000, "inventory": 100} for a in "sbi"}, 100)
+    book.submit("s", "sell", 10, 100, timestamp=1, expires_at=11)
+    book.submit("b", "buy", 2, 100, timestamp=4)
+    book.submit("b", "buy", 3, 100, timestamp=8)
+    book.expire(16)  # expiry is at 11 even when next activity occurs at 16
+    oid = book.submit("s", "sell", 4, 150, timestamp=17)["order_id"]
+    book.cancel("s", oid, timestamp=20)
+    book.submit("b", "buy", 2, 110, timestamp=22)
+    book.submit("s", "sell", 2, 110, timestamp=24)
+    book.submit("s", "sell", 1, 300, timestamp=25, tif="IOC")
+    book.submit("i", "sell", 5, 100, timestamp=26, tif="IOC")
+    with pytest.raises(OrderRejected):
+        book.submit("s", "sell", 1000, 100, timestamp=27)
+    result = natural_sell_outcomes(book.events, {"s"}, 30)
+    assert result == {
+        "orders": 4,
+        "completed_orders": 1,
+        "partial_orders": 1,
+        "censored_orders": 3,
+        "submitted_quantity": 17,
+        "rejected_quantity": 1000,
+        "filled_quantity": 7,
+        "unfilled_quantity": 10,
+        "expired_quantity": 5,
+        "cancelled_quantity": 5,
+        "unfilled_fraction": 10 / 17,
+        "mean_first_fill_seconds": 1.5,
+        "mean_filled_wait_seconds": 27 / 7,
+        "mean_censored_wait_seconds": 62 / 10,
+        "mean_observed_wait_seconds": 89 / 17,
+    }
+    empty = natural_sell_outcomes(book.events, {"b"}, 30)
+    assert empty["orders"] == 0
+    assert empty["unfilled_fraction"] is empty["mean_observed_wait_seconds"] is None
+
+
+def test_replay_cursor_can_stop_between_actions_in_the_same_second():
+    initial = {"s": {"cash": 0, "inventory": 10}, "b": {"cash": 500, "inventory": 0}}
+    source, replay = LimitOrderBook(initial, 100), LimitOrderBook(initial, 100)
+    oid = source.submit("s", "sell", 5, 100, timestamp=10)["order_id"]
+    before = source.snapshot()
+    source.submit("b", "buy", 5, 100, timestamp=10)
+    with pytest.raises(OrderRejected):
+        source.cancel("s", oid, timestamp=10)
+    with pytest.raises(OrderRejected):
+        source.submit("s", "sell", 10, 100, timestamp=10)
+    _replay_prefix(replay, source.events, 10, stop=before["event_count"])
+    assert replay.snapshot() == before
+    _replay_prefix(replay, source.events, 10)
+    assert (replay.events, replay.snapshot()) == (source.events, source.snapshot())
+    with pytest.raises(ValueError, match="prefix length"):
+        _replay_prefix(replay, source.events, 10, stop=before["event_count"])
+
+
+def test_runtime_measurement_is_read_only_replay_verified_and_paired(tmp_path, monkeypatch):
+    source = tmp_path / "edges.csv"
+    source.write_text("".join(f"{i},{(i + j) % 100},1\n" for i in range(100) for j in (1, 3, 7)))
+    spec = study_spec()
+    warm = runtime.SocietyWorld(spec, family(spec, fit_network_profile(source))).warmup()
+    clean, treated = warm.branch(0), warm.branch(1)
+    assert verify_result(treated)["engineering_passed"]
+    paired = paired_metrics(clean, treated)
+    assert paired["pre_intervention"] == treated["daily"][3]["intraday"]["features"]
+    assert [row["day"] for row in paired["natural_sells"]] == list(range(1, 7))
+    [probe] = paired["intraday_exit"]
+    assert probe["day"] == 6
+    for kind in ("static", "replenished"):
+        key = f"{kind}_unfilled_fraction"
+        assert probe[f"{kind}_unfilled_difference"] == (
+            treated["daily"][6]["intraday"][key] - clean["daily"][6]["intraday"][key]
+        )
+    contrast = _effect_contrast(paired, paired, "self")
+    assert contrast["intraday_exit"][0]["replenished_unfilled_difference"] == 0
+    assert contrast["natural_sells"][0]["filled_quantity_difference"] == 0
+    for day, field, key in (
+        (3, "intraday", "features"),
+        (6, "intraday", "probe_events_sha256"),
+        (6, "natural_sells", "mean_observed_wait_seconds"),
+    ):
+        forged = deepcopy(treated)
+        forged["daily"][day][field][key] = "forged"
+        with pytest.raises(ValueError, match="intraday|natural outside"):
+            verify_result(forged)
+    monkeypatch.setattr(runtime, "intraday_tick", lambda spec, day: None)
+    without = warm.branch(1)
+    for key in ("market_events", "plans", "decisions", "probes", "cost", "final_snapshot"):
+        assert without[key] == treated[key]
+
+
+@pytest.mark.parametrize("window", [5, 11])
+def test_rolling_volatility_drops_stale_initial_jump(window):
+    spec = study_spec()
+    assert observed_volatility(spec, [], window=window) == 0
+    flat = [spec.initial_price * 2] * window
+    assert observed_volatility(spec, flat, window=window) > 0
+    assert observed_volatility(spec, flat + flat, window=window) == 0
+    assert observed_volatility(spec, [*flat, spec.initial_price], window=window) > 0

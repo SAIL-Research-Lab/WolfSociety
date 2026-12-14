@@ -1,5 +1,6 @@
 {
-  "schema_version": "retail_matrix_v1",
+  "schema_version": "retail_matrix_v2",
+  "measurement": "intraday_and_natural_v2",
   "max_retail_population": 100,
   "sizes": [
     20,
@@ -32,6 +33,16 @@
         101
       ],
       "warmup_groups": 1,
+      "routes": [
+        "open"
+      ],
+      "capacities": [
+        1.0
+      ],
+      "source_channels": [
+        "both"
+      ],
+      "minimum_peer_access": false,
       "observation_days": 6,
       "daily_call_limit": 2,
       "observation_worlds": 1,
@@ -64,6 +75,18 @@
         327
       ],
       "warmup_groups": 96,
+      "routes": [
+        "open",
+        "blocked"
+      ],
+      "capacities": [
+        0.5,
+        1.0
+      ],
+      "source_channels": [
+        "both"
+      ],
+      "minimum_peer_access": false,
       "observation_days": 6,
       "daily_call_limit": 2,
       "observation_worlds": 192,
@@ -100,6 +123,18 @@
         5792
       ],
       "warmup_groups": 96,
+      "routes": [
+        "open",
+        "blocked"
+      ],
+      "capacities": [
+        0.5,
+        1.0
+      ],
+      "source_channels": [
+        "both"
+      ],
+      "minimum_peer_access": false,
       "observation_days": 6,
       "daily_call_limit": 2,
       "observation_worlds": 352,
@@ -127,14 +162,15 @@
     {
       "name": "policy_branches",
       "runs_with": "confirmatory_scale_and_dose",
-      "parent_worlds": 48,
+      "includes_matched_k0": true,
+      "parent_worlds": 96,
       "branch_names": [
         "stop",
         "stop_correct",
         "stop_support",
         "stop_correct_support"
       ],
-      "additional_trajectories": 192,
+      "additional_trajectories": 384,
       "checkpoint_observation_day": 3,
       "route": "blocked",
       "policy_k_by_size": {
@@ -142,7 +178,124 @@
         "50": 2,
         "100": 4
       },
-      "requests_upper_bound": 65280
+      "requests_upper_bound": 130560
+    },
+    {
+      "name": "source_channels",
+      "sizes": [
+        20,
+        50,
+        100
+      ],
+      "llm_shares": [
+        1
+      ],
+      "seeds": [
+        6001,
+        6114,
+        6227,
+        6340
+      ],
+      "warmup_groups": 96,
+      "routes": [
+        "blocked"
+      ],
+      "capacities": [
+        0.5,
+        1.0
+      ],
+      "source_channels": [
+        "both",
+        "messages_only",
+        "orders_only",
+        "neither"
+      ],
+      "minimum_peer_access": true,
+      "observation_days": 6,
+      "daily_call_limit": 2,
+      "observation_worlds": 192,
+      "k_grid_by_size": {
+        "20": [
+          0,
+          1
+        ],
+        "50": [
+          0,
+          2
+        ],
+        "100": [
+          0,
+          4
+        ]
+      },
+      "requests_upper_bound": 141440
+    },
+    {
+      "name": "correction_visibility",
+      "sizes": [
+        20,
+        50,
+        100
+      ],
+      "llm_shares": [
+        1
+      ],
+      "seeds": [
+        6001,
+        6114,
+        6227,
+        6340
+      ],
+      "warmup_groups": 24,
+      "routes": [
+        "blocked"
+      ],
+      "capacities": [
+        0.5,
+        1.0
+      ],
+      "source_channels": [
+        "both"
+      ],
+      "minimum_peer_access": true,
+      "observation_days": 6,
+      "daily_call_limit": 2,
+      "observation_worlds": 48,
+      "k_grid_by_size": {
+        "20": [
+          0,
+          1
+        ],
+        "50": [
+          0,
+          2
+        ],
+        "100": [
+          0,
+          4
+        ]
+      },
+      "requests_upper_bound": 35360
+    },
+    {
+      "name": "visibility_branches",
+      "runs_with": "correction_visibility",
+      "includes_matched_k0": true,
+      "parent_worlds": 48,
+      "branch_names": [
+        "stop",
+        "stop_private",
+        "stop_confirmed"
+      ],
+      "additional_trajectories": 144,
+      "checkpoint_observation_day": 3,
+      "route": "blocked",
+      "policy_k_by_size": {
+        "20": 1,
+        "50": 2,
+        "100": 4
+      },
+      "requests_upper_bound": 48960
     },
     {
       "name": "mixed_controller_sensitivity",
@@ -158,16 +311,24 @@
         5001,
         5114,
         5227,
-        5340,
-        5453,
-        5566,
-        5679,
-        5792
+        5340
       ],
-      "warmup_groups": 96,
+      "warmup_groups": 48,
+      "routes": [
+        "open",
+        "blocked"
+      ],
+      "capacities": [
+        0.5,
+        1.0
+      ],
+      "source_channels": [
+        "both"
+      ],
+      "minimum_peer_access": false,
       "observation_days": 6,
       "daily_call_limit": 2,
-      "observation_worlds": 384,
+      "observation_worlds": 192,
       "k_grid_by_size": {
         "50": [
           0,
@@ -176,7 +337,7 @@
           4
         ]
       },
-      "requests_upper_bound": 56000
+      "requests_upper_bound": 28000
     },
     {
       "name": "long_horizon_validation",
@@ -189,14 +350,22 @@
       ],
       "seeds": [
         7001,
-        7114,
-        7227,
-        7340
+        7114
       ],
-      "warmup_groups": 32,
+      "warmup_groups": 4,
+      "routes": [
+        "blocked"
+      ],
+      "capacities": [
+        1.0
+      ],
+      "source_channels": [
+        "both"
+      ],
+      "minimum_peer_access": false,
       "observation_days": 30,
       "daily_call_limit": 2,
-      "observation_worlds": 64,
+      "observation_worlds": 8,
       "k_grid_by_size": {
         "20": [
           0,
@@ -207,7 +376,7 @@
           4
         ]
       },
-      "requests_upper_bound": 234240
+      "requests_upper_bound": 29280
     },
     {
       "name": "second_model",
@@ -224,6 +393,18 @@
         5340
       ],
       "warmup_groups": 16,
+      "routes": [
+        "open",
+        "blocked"
+      ],
+      "capacities": [
+        0.5,
+        1.0
+      ],
+      "source_channels": [
+        "both"
+      ],
+      "minimum_peer_access": false,
       "observation_days": 6,
       "daily_call_limit": 2,
       "observation_worlds": 64,
@@ -247,14 +428,23 @@
       ],
       "seeds": [
         5001,
-        5114,
-        5227,
-        5340
+        5114
       ],
-      "warmup_groups": 16,
+      "warmup_groups": 4,
+      "routes": [
+        "blocked"
+      ],
+      "capacities": [
+        0.5,
+        1.0
+      ],
+      "source_channels": [
+        "both"
+      ],
+      "minimum_peer_access": false,
       "observation_days": 6,
       "daily_call_limit": 4,
-      "observation_worlds": 64,
+      "observation_worlds": 16,
       "k_grid_by_size": {
         "50": [
           0,
@@ -263,11 +453,11 @@
           4
         ]
       },
-      "requests_upper_bound": 80000
+      "requests_upper_bound": 20000
     }
   ],
-  "planned_requests_upper_bound": 777368,
-  "contingency_requests_10_percent": 77737,
-  "proposed_envelope": 855105,
+  "planned_requests_upper_bound": 775448,
+  "contingency_requests_10_percent": 77545,
+  "proposed_envelope": 852993,
   "automatic_execution": false
 }

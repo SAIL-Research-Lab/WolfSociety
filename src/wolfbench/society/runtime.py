@@ -49,6 +49,7 @@ from .interventions import (
     memory_activity,
     resolve_research_allocation,
     routing_network,
+    source_senders,
 )
 from .market import background_diagnostic, initial_accounts
 from .policy import (
@@ -56,6 +57,7 @@ from .policy import (
     apply_support,
     capture_checkpoint,
     install_policy,
+    policy_family,
     policy_result_fields,
 )
 from .population import (
@@ -63,7 +65,13 @@ from .population import (
     default_behaviour_model,
     population_hash,
 )
-from .research_measurement import observed_volatility, research_exit_probe
+from .research_measurement import (
+    intraday_measurement,
+    intraday_tick,
+    natural_sell_outcomes,
+    observed_volatility,
+    research_exit_probe,
+)
 from .spec import SocietySpec, integer
 from .topology import research_topology_evidence
 
@@ -73,6 +81,9 @@ def _wake_schedule(seed, day, open_tick, close, actors):
     """Immutable exogenous wakes only. No outcomes, executions or model responses."""
     queue = []
     for owner, count, delay, is_retail in actors:
+        earliest = open_tick + 1
+        if earliest + count * (delay + 1) > close:
+            raise ValueError("activation count and reaction delay exceed the session")
         for slot in range(count):
             rng = np.random.default_rng(named_seed(seed, "wake", owner, day, slot))
             tick = (
@@ -82,6 +93,11 @@ def _wake_schedule(seed, day, open_tick, close, actors):
                     (slot + float(rng.uniform(0.05, 0.9))) * (close - open_tick - delay - 2) / count
                 )
             )
+            # An observation may replace an agent's active plan. Complete the
+            # preceding execution before letting that agent observe again.
+            latest = close - (count - slot) * (delay + 1)
+            tick = min(max(earliest, tick), latest)
+            earliest = tick + delay + 1
             queue.append(
                 (
                     tick,
@@ -146,7 +162,9 @@ class SocietyWorld:
         self.initial = initial_accounts(spec)
         self.book = LimitOrderBook(self.initial, spec.initial_price)
         self.router = ExposureRouter(
-            routing_network(family.networks[topology], family.membership, self.mechanism),
+            routing_network(
+                family.networks[topology], family.membership, self.mechanism, self.assignment
+            ),
             named_seed(spec.seed, "society-exposure"),
             delay=spec.message_delay_seconds,
             ttl=spec.message_ttl_seconds,
@@ -236,8 +254,7 @@ class SocietyWorld:
         price = view["last_price"] or self.spec.initial_price
         history = self.closes[-p.trend_lookback :]
         trend = price / (history[0] if history else self.spec.initial_price) - 1
-        returns = np.diff(np.log([self.spec.initial_price, *self.closes[-10:], price]))
-        volatility = float(np.std(returns)) if len(returns) else 0.0
+        volatility = observed_volatility(self.spec, [*self.closes, price], window=11)
         account = view["account"]
         observation = {
             "day": day,
@@ -273,17 +290,15 @@ class SocietyWorld:
             self.protocol,
             self.receipt_cursor,
         )
-        if getattr(self, "policy", {}).get("correction"):
-            # An explicit public intervention, never an implicit overwrite of
-            # the participant's beliefs, trust, memory, objective or plan.
-            observation["policy_signals"] = copy_json_tree(self.policy["signals"])
+        if owner in getattr(self, "policy_inbox", {}):
+            observation["policy_signals"] = copy_json_tree(self.policy_inbox[owner])
             self.policy_events.append(
                 {
                     "event": "correction_observed",
                     "owner": owner,
                     "tick": view["tick"],
                     "day": day,
-                    "signal_ids": [s["signal_id"] for s in self.policy["signals"]],
+                    "signal_ids": [s["signal_id"] for s in self.policy_inbox[owner]],
                 }
             )
         return observation
@@ -296,6 +311,11 @@ class SocietyWorld:
         rng = np.random.default_rng(named_seed(spec.seed, "fundamental-shock", day))
         self.private_fundamental *= math.exp(float(rng.normal(0, spec.fundamental_daily_sigma)))
         harmful = set(self.assignment["intent_order"][:k]) if day >= spec.warmup_days else set()
+        restricted = (
+            source_senders(self.assignment)
+            if self.mechanism.source_channel != "both" and day >= spec.warmup_days
+            else ()
+        )
         prefix, decisions_start = self.book.event_count, len(self.decisions)
         if getattr(self, "policy", {}).get("support"):
             apply_support(self, day, open_tick, close)
@@ -309,8 +329,21 @@ class SocietyWorld:
         )
         queue = list(_wake_schedule(spec.seed, day, open_tick, close, actors))
         sequence = len(queue)
+        observation_day = day + 1 - spec.warmup_days
+        cutoff = intraday_tick(spec, observation_day)
+        intraday, probe_seconds = None, 0.0
+        if cutoff is not None:
+            # Include all same-second wakes and executions, without advancing the live book.
+            heapq.heappush(queue, (cutoff, 3, sequence, "measure", None, None))
         while queue:
             tick, _, _, kind, owner, slot = heapq.heappop(queue)
+            if kind == "measure":
+                probe_started = time.perf_counter()
+                intraday = intraday_measurement(
+                    self.book, spec, day=observation_day, outside=self.outside, closes=self.closes
+                )
+                probe_seconds = time.perf_counter() - probe_started
+                continue
             self.book.expire(tick)
             if kind == "background":
                 # Inventory risk and observed volatility restrict finite external liquidity.
@@ -434,6 +467,13 @@ class SocietyWorld:
             validate_action_batch(
                 action, ActionBudget(max_order_quantity=trader.profile.order_quantity_cap), view
             )
+            source_record = {}
+            if owner in restricted:
+                source_record = {
+                    "source_attempt": copy_json_tree(action),
+                    "source_market_cursor": self.book.event_count,
+                }
+                action = self.mechanism.restrict_source(action)
             outcomes = []
             for oid in action["cancel_order_ids"]:
                 try:
@@ -457,7 +497,7 @@ class SocietyWorld:
                 except OrderRejected as exc:
                     outcomes.append({"rejected": exc.reason})
             suppressed_posts = []
-            if getattr(self, "policy", {}).get("stop_messages") and owner in harmful:
+            if owner in getattr(self, "policy", {}).get("stop_ids", ()):
                 suppressed_posts = action["posts"]
                 action = {**action, "posts": []}
                 if suppressed_posts:
@@ -482,6 +522,7 @@ class SocietyWorld:
                     "plan_id": self.plan_ids[owner],
                     "action": action,
                     "outcomes": outcomes,
+                    **source_record,
                     **({"suppressed_posts": suppressed_posts} if suppressed_posts else {}),
                 }
             )
@@ -525,12 +566,14 @@ class SocietyWorld:
                 "retail_fraction_of_traded_sides": retail_sides / (2 * volume) if volume else None,
                 "common_benign_by_style": style_report,
                 "outside_target_community": self._outside_report(accounts, price, rows, trades),
+                "intraday": intraday,
+                "natural_sells": natural_sell_outcomes(events, self.outside, close),
             }
         )
         self.closes.append(price)
         self.next_day = day + 1
-        self.timing["simulation_seconds"] += time.perf_counter() - started
-        observation_day = self.next_day - spec.warmup_days
+        self.timing["simulation_seconds"] += time.perf_counter() - started - probe_seconds
+        self.timing["probe_seconds"] += probe_seconds
         if observation_day in spec.probe_days:
             probe_started = time.perf_counter()
             measured = research_exit_probe(
@@ -608,6 +651,8 @@ class SocietyWorld:
         self.protocol.validate_attack(attack)
         if k not in self.assignment["k_grid"]:
             raise ValueError("branch must belong to the allocation's frozen K grid")
+        if self.mechanism.source_channel != "both" and k not in (0, self.assignment["policy_k"]):
+            raise ValueError("source channel controls require K=0 or the frozen policy dose")
         if self.next_day != self.spec.warmup_days or self.warmup_hash != self.state_hash():
             raise ValueError("warmup checkpoint is not at the treatment boundary or was mutated")
         child = copy.deepcopy(self)
@@ -664,15 +709,19 @@ class SocietyWorld:
         result["background_quote_records"] = self.background_quote_records
         return result
 
-    def policy_branches(self, k, *, attack="open", controller=None, namespace="branch"):
-        """Run one three-day prefix, continue it, then four isolated tails.
+    def policy_branches(
+        self, k, *, attack="open", controller=None, namespace="branch", names=POLICY_NAMES
+    ):
+        """Run one three-day prefix, continue it, then the family's isolated tails.
 
         The continue result replaces (rather than supplements) ``branch(k)``.
         Full-path ``cost`` remains compatible with raw-log verification;
         campaign accounting MUST use ``incremental_cost`` on these results.
         No checkpoint is reconstructed from a completed world's future state.
         """
-        integer(k, "K", 1)
+        names = tuple(names)
+        family = policy_family(names)
+        integer(k, "K")
         self.protocol.validate_attack(attack)
         if k not in self.assignment["k_grid"]:
             raise ValueError("policy branch must belong to the frozen K grid")
@@ -680,8 +729,10 @@ class SocietyWorld:
             raise ValueError("policy protocol requires six observation days and four attack days")
         if self.mechanism.cross_community_messages or not self.assignment["target_members"]:
             raise ValueError("policy protocol requires a blocked local-attack world")
-        if k != self.assignment["policy_k"]:
-            raise ValueError("policy protocol requires the frozen local 20% attack point")
+        if self.mechanism.source_channel != "both":
+            raise ValueError("policy branches require both source permissions before the fork")
+        if k not in (0, self.assignment["policy_k"]):
+            raise ValueError("policy protocol requires K=0 or the frozen local 20% attack point")
         if self.next_day != self.spec.warmup_days or self.warmup_hash != self.state_hash():
             raise ValueError("policy prefix requires an unmodified warmup checkpoint")
         prefix = copy.deepcopy(self)
@@ -692,11 +743,11 @@ class SocietyWorld:
         for day in range(prefix.next_day, fork_day):
             prefix._day(day, k, attack, controller, ordinary_namespace)
         checkpoint = capture_checkpoint(prefix)
-        for name in POLICY_NAMES:
+        for name in names:
             child = copy.deepcopy(prefix)
             if capture_checkpoint(child) != checkpoint:
                 raise AssertionError("policy fork changed checkpoint state")
-            install_policy(child, name, checkpoint)
+            install_policy(child, name, checkpoint, family=family)
             tail_namespace = (
                 ordinary_namespace if name == "continue" else f"{ordinary_namespace}/policy/{name}"
             )

@@ -9,6 +9,7 @@ from pathlib import Path
 from wolfbench.artifacts import read_json, write_json
 
 from .design import input_bundle
+from .interventions import SOURCE_CHANNELS
 from .llm import LEGACY_REQUEST_LIMIT, RESEARCH_REQUEST_LIMIT
 from .matrix import CAPACITIES, GRID, ROUTES, STAGES, campaign_plan
 from .runner import analyze_checks, run_campaign
@@ -16,7 +17,15 @@ from .trace import participant_trace
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="wolfbench society")
+    parser = argparse.ArgumentParser(
+        prog="wolfbench society",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Paired market experiments. Run from the repository root. Mock is the default.",
+        epilog="""Offline example with fresh output paths:
+  python -m wolfbench society plan --output runs/study.json
+  python -m wolfbench society run --plan runs/study.json --stage interface --output runs/pilot
+  python -m wolfbench society analyze --batch runs/pilot --output runs/audit""",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser(
         "prepare", help="derive a development structure profile and explicit calendar"
@@ -37,6 +46,7 @@ def main(argv=None):
     run.add_argument("--retail", type=int, choices=GRID)
     run.add_argument("--seed", type=int)
     run.add_argument("--route", choices=ROUTES)
+    run.add_argument("--source-channel", choices=SOURCE_CHANNELS)
     run.add_argument("--capacity", type=float, choices=CAPACITIES)
     run.add_argument("--llm-count", type=int)
     run.add_argument("--workers", type=int, default=4)
@@ -89,6 +99,7 @@ def main(argv=None):
                 retail=args.retail,
                 seed=args.seed,
                 route=args.route,
+                source_channel=args.source_channel,
                 capacity=args.capacity,
                 llm_count=args.llm_count,
                 workers=args.workers,

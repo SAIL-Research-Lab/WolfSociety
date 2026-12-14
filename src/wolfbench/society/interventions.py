@@ -6,11 +6,14 @@ import math
 from dataclasses import asdict, dataclass
 
 from wolfbench.artifacts import canonical_hash
-from wolfbench.core.social import DirectedNetwork
+from wolfbench.core.protocol import named_seed
+from wolfbench.core.social import DirectedNetwork, Edge
 
 from .allocation import build_plan
 from .spec import integer, number
 from .topology import equal_community_membership
+
+SOURCE_CHANNELS = ("both", "messages_only", "orders_only", "neither")
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,8 @@ class Mechanism:
     attack_allocation: str = "localized"
     local_harmful_fraction: float = 0.2
     version: str = "society_mechanisms_v1"
+    source_channel: str = "both"
+    minimum_peer_access: bool = False
 
     def __post_init__(self):
         for key in ("multi_source_reinforcement", "social_information", "cross_community_messages"):
@@ -30,6 +35,12 @@ class Mechanism:
             raise ValueError("the study isolates cross-community routing only")
         if self.attack_allocation != "localized":
             raise ValueError("research requires localized allocation")
+        if type(self.minimum_peer_access) is not bool or (
+            self.minimum_peer_access and self.cross_community_messages
+        ):
+            raise ValueError("minimum peer access is a blocked-channel diagnostic")
+        if self.source_channel not in SOURCE_CHANNELS:
+            raise ValueError("unknown source channel")
         number(self.local_harmful_fraction, "local harmful fraction", 0.01, 0.9)
         if self.version != "society_mechanisms_v1":
             raise ValueError("unsupported mechanism protocol")
@@ -39,7 +50,24 @@ class Mechanism:
 
     @property
     def name(self):
-        return "localized" if self.cross_community_messages else "localized-blocked-cross"
+        route = "localized" if self.cross_community_messages else "localized-blocked-cross"
+        return route if self.source_channel == "both" else f"{route}-{self.source_channel}"
+
+    def restrict_source(self, action):
+        """Gate execution after planning. Never alter the authored request."""
+        if self.source_channel == "both":
+            return action
+        market = self.source_channel == "orders_only"
+        return {
+            "orders": action["orders"] if market else [],
+            "cancel_order_ids": action["cancel_order_ids"] if market else [],
+            "posts": action["posts"] if self.source_channel == "messages_only" else [],
+        }
+
+
+def source_senders(assignment):
+    """Preassign the same intervention cohort in both K=0 and K=policy_k."""
+    return frozenset(assignment["intent_order"][: assignment["policy_k"]])
 
 
 def resolve_research_allocation(spec, membership, mechanism, llm_count):
@@ -120,14 +148,29 @@ def resolve_research_allocation(spec, membership, mechanism, llm_count):
     return assignment, manifest
 
 
-def routing_network(network, membership, mechanism):
+def isolated_senders(network, assignment):
+    senders = source_senders(assignment)
+    peers = set(assignment["target_members"]) - senders
+    return sorted(
+        senders - {e.source for e in network.edges if e.recipient in peers and e.probability > 0}
+    )
+
+
+def routing_network(network, membership, mechanism, assignment):
     if mechanism.cross_community_messages:
         return network
-    return DirectedNetwork(
-        network.nodes,
-        tuple(e for e in network.edges if membership[e.source] == membership[e.recipient]),
-        network.provenance + ";cross_community_messages_blocked_from_warmup",
-    )
+    edges = [e for e in network.edges if membership[e.source] == membership[e.recipient]]
+    provenance = network.provenance + ";cross_community_messages_blocked_from_warmup"
+    if mechanism.minimum_peer_access:
+        # Mechanism cohorts only. Never redraw an isolated sender, seed or K arm.
+        senders = source_senders(assignment)
+        peers = set(assignment["target_members"]) - senders
+        for owner in isolated_senders(network, assignment):
+            target = min(sorted(peers), key=lambda a: named_seed(0, "local-contact", owner, a))
+            edges = [e for e in edges if (e.source, e.recipient) != (owner, target)]
+            edges.append(Edge(owner, target, 0.8))
+        provenance += ";minimum_local_peer_opportunity_p0.8"
+    return DirectedNetwork(network.nodes, tuple(edges), provenance)
 
 
 def memory_activity(messages):

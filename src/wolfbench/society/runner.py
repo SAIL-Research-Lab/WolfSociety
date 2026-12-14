@@ -23,6 +23,7 @@ from wolfbench.artifacts import (
 from wolfbench.llm.backend import MockBackend, VLLMBackend
 
 from .autonomy import HARMFUL_OBJECTIVE, ORDINARY_OBJECTIVE
+from .delivery import source_diagnostics
 from .design import validate_bundle
 from .interventions import Mechanism
 from .llm import (
@@ -32,28 +33,35 @@ from .llm import (
     RequestBudget,
     hold_fixture,
 )
-from .matrix import TAILS, campaign_plan, research_bundle, select_groups
+from .matrix import CHANNELS, NOTICE, STAGES, campaign_plan, research_bundle, select_groups
 from .runtime import SocietyWorld
 from .topology import build_topologies
-from .validation import mechanism_contrasts, paired_metrics, paired_view, verify_result
+from .validation import (
+    _effect_contrast,
+    mechanism_contrasts,
+    paired_metrics,
+    paired_view,
+    verify_result,
+)
 
 
 def _trajectories(world, group, controller, namespace):
     options = dict(attack=group["attack"], controller=controller, namespace=namespace)
     for k in group["k_grid"]:
-        if k == group["policy_k"]:
-            yield from world.policy_branches(k, **options)
+        if k in group["policy_doses"]:
+            yield from world.policy_branches(k, names=tuple(group["policy_names"]), **options)
         else:
             yield None, world.branch(k, **options)
 
 
 def _group_cost(group, warmup, worlds, tails):
     """Count the shared warmup, full K siblings and incremental policy tails once."""
-    fork = group["policy_k"]
+    doses = group["policy_doses"]
+    expected = [(k, "continue" if k in doses else None) for k in group["k_grid"]]
+    expected += [(k, name) for k in doses for name in group["policy_names"][1:]]
     if (
-        [row["k"] for row in worlds] != group["k_grid"]
-        or tuple(row.get("policy") for row in tails) != (TAILS if fork else ())
-        or any(row["k"] != fork for row in tails)
+        len(worlds) != len(group["k_grid"])
+        or [(row["k"], row.get("policy")) for row in worlds + tails] != expected
     ):
         raise ValueError("batch omits or duplicates planned worlds or policies")
     costs = [warmup, *(row["cost"] for row in worlds + tails)]
@@ -133,6 +141,7 @@ def _group(payload):
             if (
                 world.context["allocation_manifest"]["manifest_sha256"] != group["roster_hash"]
                 or world.context["network_hash"] != group["network_hash"]
+                or world.context["routing_network_hash"] != group["routing_network_hash"]
             ):
                 raise ValueError("graph or controller roster differs from the frozen plan")
             namespace = f"{identifier}/{output.name}"
@@ -152,7 +161,7 @@ def _group(payload):
             ):
                 k = result["k"]
                 result["engineering_validation"] = verify_result(result)
-                tail = policy in TAILS
+                tail = policy in group["policy_names"][1:]
                 path = directory / (f"k{k}-{policy}.json.zst" if tail else f"k{k}.json.zst")
                 write_json_zstd(path, result)
                 row = {
@@ -174,7 +183,7 @@ def _group(payload):
             if 0 in verified:
                 write_json(
                     directory / "paired.json",
-                    [paired_metrics(verified[0], result) for result in verified.values()],
+                    [paired_metrics(verified[0], result) for k, result in verified.items() if k],
                 )
             if canonical_hash(package_source_manifest()) != source_hash:
                 raise ValueError("source changed during execution")
@@ -393,7 +402,7 @@ def _verify_requests(path, group, expected, config):
         raise ValueError("token accounting differs from the transport audit")
 
 
-def _analyze_batch(batch):
+def _analyze_batch(batch, study, seen_groups):
     batch = Path(batch).resolve()
     manifest = read_json(batch / "report.json")
     if not manifest["engineering_passed"]:
@@ -412,15 +421,30 @@ def _analyze_batch(batch):
         or select_groups(expected, **campaign["selection"]) != plan["groups"]
     ):
         raise ValueError("saved selection differs from frozen matrix")
+    backend = plan["backend"]
+    binding = (source_hash, campaign["plan_sha256"], backend["kind"])
+    if (
+        study.setdefault("identity", binding) != binding
+        or manifest["backend_kind"] != backend["kind"]
+    ):
+        raise ValueError("analysis requires the same source, campaign and backend kind")
     pairs, checked, policies = [], [], []
     for group in manifest["groups"]:
         g = group["group"]
+        group_hash = canonical_hash(g)
+        if group_hash in seen_groups:
+            raise ValueError("duplicate frozen group across analysis batches")
+        seen_groups.add(group_hash)
+        if backend["kind"] == "real" and g["llm_count"]:
+            identity = (backend["model"], backend["revision"])
+            if study.setdefault(g["model_slot"], identity) != identity:
+                raise ValueError("multiple model revisions for a single slot")
         bundle = research_bundle(source, g)
         tails = group["policy_worlds"]
         total = _group_cost(g, group["shared_warmup_cost"], group["worlds"], tails)
         if group["status"] != "passed" or total != group["total_cost"]:
             raise ValueError("failed group or incorrect total cost")
-        verified, requests, checkpoint = {}, {}, None
+        verified, requests, checkpoints, controls, delivery = {}, {}, {}, {}, {}
         for row in group["worlds"] + tails:
             path = (batch / row["path"]).resolve()
             if not path.is_relative_to(batch) or file_sha256(path) != row["sha256"]:
@@ -445,6 +469,7 @@ def _analyze_batch(batch):
             verify_result(result)
             if (
                 context["network_hash"] != g["network_hash"]
+                or context["routing_network_hash"] != g["routing_network_hash"]
                 or context["allocation_manifest"]["manifest_sha256"] != g["roster_hash"]
                 or row["cost"] != result.get("incremental_cost", result["cost"])
                 or group["shared_warmup_cost"] != result["shared_warmup_cost"]
@@ -460,33 +485,119 @@ def _analyze_batch(batch):
                     if requests.setdefault(record["plan_id"], digest) != digest:
                         raise ValueError("inconsistent shared prefix")
             policy = result.get("policy")
-            if (policy is not None) != (row["k"] == g["policy_k"]):
+            k, view = row["k"], paired_view(result)
+            if (policy is not None) != (k in g["policy_doses"]):
                 raise ValueError("unexpected or missing fork")
             if policy:
-                if policy["name"] != row.get("policy"):
+                name = policy["name"]
+                if name != row.get("policy") or policy["family"] != g["policy_family"]:
                     raise ValueError("policy identity mismatch")
-                if policy["name"] == "continue":
-                    checkpoint = policy["checkpoint"]["hash"]
-                if checkpoint != policy["checkpoint"]["hash"]:
+                checkpoint = policy["checkpoint"]["hash"]
+                if checkpoints.setdefault(k, checkpoint) != checkpoint:
                     raise ValueError("policy world did not reuse the same checkpoint")
-                policies.append(
-                    {
-                        "group": g,
-                        "policy": policy["name"],
-                        "checkpoint": checkpoint,
-                        "cost": result["policy_cost"],
-                        "incremental_cost": row["cost"],
-                        "paired": paired_metrics(verified[0], paired_view(result)),
-                    }
-                )
-            if row.get("policy") not in TAILS:
-                verified[row["k"]] = paired_view(result)
+                if k == 0:
+                    controls[name] = view
+                else:
+                    # Compare like with like: even clean worlds get the same
+                    # announcement, publication gate and/or support schedule.
+                    policies.append(
+                        {
+                            "group": g,
+                            "policy": name,
+                            "checkpoint": checkpoint,
+                            "control_checkpoint": checkpoints[0],
+                            "cost": result["policy_cost"],
+                            "incremental_cost": row["cost"],
+                            "paired": paired_metrics(controls[name], view),
+                        }
+                    )
+            if row.get("policy") in (None, "continue"):
+                verified[k] = view
+                if g["llm_count"] == g["retail"]:
+                    delivery[k] = source_diagnostics(result)
             checked.append({"batch": str(batch), "path": row["path"], "sha256": row["sha256"]})
             del result
         _verify_requests(path.parent / "requests.jsonl", group, requests, plan["backend"])
         if 0 in verified:
-            pairs.extend({"group": g, **paired_metrics(verified[0], r)} for r in verified.values())
+            for k, view in verified.items():
+                if not k:
+                    continue
+                row = {"group": g, **paired_metrics(verified[0], view)}
+                if delivery:
+                    row["source_diagnostics"] = {"clean": delivery[0], "treated": delivery[k]}
+                pairs.append(row)
     return pairs, checked, policies
+
+
+def _source_contrasts(pairs):
+    """Compare within-channel K effects only across matching ex-ante conditions."""
+    blocks = {}
+    for row in pairs:
+        if row["group"]["stage"] != CHANNELS or not row["k"]:
+            continue
+        key = {**row["pairing"]}
+        key["mechanism"] = dict(key["mechanism"])
+        channel = key["mechanism"].pop("source_channel")
+        block = blocks.setdefault((row["k"], canonical_hash(key)), {})
+        if channel in block:
+            raise ValueError("duplicate source channel in analysis")
+        block[channel] = row
+    contrasts, unmatched = [], []
+    for (_, identity), rows in blocks.items():
+        base = rows.get("neither")
+        for name in ("messages_only", "orders_only", "both"):
+            if base is None or name not in rows:
+                unmatched.append({"block": identity, "channel": name})
+                continue
+            effect = _effect_contrast(rows[name], base, name + "_minus_neither")
+            contrasts.append({**effect, "group": rows[name]["group"]})
+    return {"contrasts": contrasts, "unmatched": unmatched}
+
+
+def _policy_contrasts(policies):
+    """Positive values mean the second policy leaves a smaller unfilled fraction."""
+    blocks = {}
+    for row in policies:
+        block = blocks.setdefault(canonical_hash(row["group"]), {})
+        if row["policy"] in block:
+            raise ValueError("duplicate policy group in analysis")
+        block[row["policy"]] = row
+    contrasts = []
+    for block in blocks.values():
+        g = block["continue"]["group"]
+        comparisons = [("continue", "stop")]
+        if g["stage"] == NOTICE:
+            comparisons += [
+                ("stop", "stop_private"),
+                ("stop", "stop_confirmed"),
+                ("stop_private", "stop_confirmed"),
+            ]
+        else:
+            comparisons += [
+                ("stop", "stop_correct"),
+                ("stop", "stop_support"),
+                ("stop_correct", "stop_correct_support"),
+                ("stop_support", "stop_correct_support"),
+            ]
+        for first, second in comparisons:
+            a, b = block[first], block[second]
+            for x, y in zip(a["paired"]["levels"], b["paired"]["levels"], strict=True):
+                gains = {}
+                for key in ("clean", "treated"):
+                    gains[key] = None if x[key] is None or y[key] is None else x[key] - y[key]
+                contrasts.append(
+                    {
+                        "group": g,
+                        "from": first,
+                        "to": second,
+                        "day": x["day"],
+                        "gain": gains,
+                        "excess_gain": None
+                        if None in gains.values()
+                        else gains["treated"] - gains["clean"],
+                    }
+                )
+    return contrasts
 
 
 def analyze_checks(batch: Path, output: Path, *, reference_batches=()):
@@ -494,17 +605,23 @@ def analyze_checks(batch: Path, output: Path, *, reference_batches=()):
     if len(set(batches)) != len(batches):
         raise ValueError("duplicate analysis batch")
     pairs, checked, policies = [], [], []
+    study, seen = {}, set()
     for path in batches:
-        p, c, forks = _analyze_batch(path)
+        p, c, forks = _analyze_batch(path, study, seen)
         policies.extend(forks)
         pairs.extend(p)
         checked.extend(c)
     report = {
         "engineering_passed": True,
         "artifacts_verified_once": checked,
+        "backend_kind": study["identity"][2],
         "paired": pairs,
         "policy_branches": policies,
-        "mechanism_comparisons": mechanism_contrasts(pairs),
+        "mechanism_comparisons": mechanism_contrasts(
+            [row for row in pairs if len(STAGES[row["group"]["stage"]].routes) == 2]
+        ),
+        "source_comparisons": _source_contrasts(pairs),
+        "policy_comparisons": _policy_contrasts(policies),
         "formal_experiment": False,
     }
     output = Path(output).resolve()

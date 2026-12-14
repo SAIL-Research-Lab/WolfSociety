@@ -9,7 +9,12 @@ import pytest
 from wolfbench.artifacts import canonical_hash
 from wolfbench.llm.backend import MockBackend
 from wolfbench.society.llm import PlanController, RequestBudget, hold_fixture
-from wolfbench.society.policy import POLICY_NAMES, capture_checkpoint, verify_policy_result
+from wolfbench.society.policy import (
+    NOTICE_NAMES,
+    POLICY_NAMES,
+    capture_checkpoint,
+    verify_policy_result,
+)
 from wolfbench.society.runtime import SocietyWorld
 from wolfbench.society.spec import SocietySpec
 from wolfbench.society.topology import TopologyProtocol, build_topologies, fit_network_profile
@@ -131,7 +136,9 @@ def test_policy_audit_rejects_tampering(paths, tamper):
         verify_policy_result(result)
 
 
-def test_mock_namespace_prefix_charged_once_and_stop_preserves_old_posts(setup, tmp_path):
+@pytest.mark.parametrize("k", [0, 1])
+@pytest.mark.parametrize("names", [POLICY_NAMES, NOTICE_NAMES])
+def test_mock_namespace_prefix_charged_once_and_stop_preserves_old_posts(setup, tmp_path, k, names):
     requests = []
 
     def responder(request, schema):
@@ -143,21 +150,32 @@ def test_mock_namespace_prefix_charged_once_and_stop_preserves_old_posts(setup, 
         assert isinstance(json.loads(request.user)["observation"], dict)
         return plan
 
-    backend = MockBackend(responder=responder)
     protocol = {"mode": "autonomous", "strategy_guidance": "open"}
-    with RequestBudget(tmp_path / "mock.sqlite", kind="mock") as budget:
+    with (
+        MockBackend(responder=responder) as backend,
+        RequestBudget(tmp_path / "mock.sqlite", kind="mock") as budget,
+    ):
         controller = PlanController(backend, budget, decision_protocol=protocol)
         warm = world(
             setup, llm_count=20, controller_identity=controller.identity, decision_protocol=protocol
         ).warmup(controller=controller)
         warm_cost = budget.used
-        results = dict(warm.policy_branches(1, controller=controller, namespace="test-policy"))
+        results = dict(
+            warm.policy_branches(k, controller=controller, namespace="test-policy", names=names)
+        )
+        assert tuple(results) == names
+        assert len({r["policy"]["checkpoint"]["hash"] for r in results.values()}) == 1
         assert budget.used - warm_cost == sum(
             r["incremental_cost"]["logical_requests"] for r in results.values()
         )
         assert len(requests) == len(set(requests)) == budget.used
+    target_ids = warm.assignment["intent_order"][: warm.assignment["policy_k"]]
     for name, result in results.items():
         assert verify_result(result)["engineering_passed"]
+        assert result["harmful_ids"] == (target_ids if k else [])
+        assert result["policy"]["stop_ids"] == (target_ids if name != "continue" else [])
+        if not k:
+            assert all(row["phase"] == "ordinary" for row in result["plans"])
         cp = result["policy"]["checkpoint"]
         fork = cp["state"]["next_day"]
         prefix_plans = result["plans"][: cp["prefix_counts"]["plans"]]
@@ -169,13 +187,10 @@ def test_mock_namespace_prefix_charged_once_and_stop_preserves_old_posts(setup, 
                 if row["day"] >= fork
             )
             assert any(e["event"] == "posts_suppressed" for e in result["policy_events"])
-            assert any(
-                p["author"] in result["harmful_ids"]
-                for p in cp["state"]["router"]["posts"].values()
-            )
+            assert any(p["author"] in target_ids for p in cp["state"]["router"]["posts"].values())
             assert not any(
                 e["event"] == "post"
-                and e["author"] in result["harmful_ids"]
+                and e["author"] in target_ids
                 and e["created_at"] > cp["state"]["book"]["clock"]
                 for e in result["social_events"]
             )
@@ -184,15 +199,90 @@ def test_mock_namespace_prefix_charged_once_and_stop_preserves_old_posts(setup, 
             for p in result["plans"]
             if p["day"] >= setup[0].warmup_days + 4
         )
+    if names == NOTICE_NAMES:
+        check_notice_pair(results, warm.assignment)
+
+
+def check_notice_pair(results, assignment):
+    recipients = sorted(assignment["target_members"])
+    private, confirmed = results["stop_private"], results["stop_confirmed"]
+    for result in (private, confirmed):
+        policy = result["policy"]
+        assert policy["family"] == "notice" and not policy["support"]
+        assert policy["recipients"] == recipients
+        fork = policy["checkpoint"]["state"]
+        assert policy["signals"][0]["reference_value"] == fork["latent_fundamental"]
+        fact = [fork["book"]["clock"], fork["latent_fundamental"]]
+        assert policy["signals"][0]["signal_id"] == f"official-fundamental/{canonical_hash(fact)}"
+        delivered = result["policy_events"][: len(recipients)]
+        assert [e["owner"] for e in delivered] == recipients
+        assert all(
+            e["event"] == "correction_delivered" and e["tick"] == fork["book"]["clock"]
+            for e in delivered
+        )
+        reads = [e for e in result["policy_events"] if e["event"] == "correction_observed"]
+        assert {e["owner"] for e in reads} == set(recipients)
+        assert min(e["tick"] for e in reads) > fork["book"]["clock"]
+        for plan in result["plans"]:
+            visible = plan["day"] >= fork["next_day"] and plan["owner"] in recipients
+            assert ("policy_signals" in plan["observation"]) == visible
+    left, right = [dict(result["policy"]["signals"][0]) for result in (private, confirmed)]
+    assert "every other member" not in left.pop("delivery")
+    assert "every other member" in right.pop("delivery")
+    assert left == right
 
 
 def test_policy_requires_declared_local_dose_and_unmodified_warmup(setup):
     warm = world(setup).warmup()
+    with pytest.raises(ValueError, match="complete policy family"):
+        list(warm.policy_branches(1, names=NOTICE_NAMES[:-1]))
     with pytest.raises(ValueError, match="20%"):
         list(warm.policy_branches(2))
     warm.private_fundamental += 1
     with pytest.raises(ValueError, match="unmodified"):
         list(warm.policy_branches(1))
+
+
+def test_policy_cannot_mix_source_restrictions_and_post_fork_treatment(setup, paths):
+    mechanism = {"cross_community_messages": False, "source_channel": "orders_only"}
+    restricted = SocietyWorld(*setup, mechanism=mechanism)
+    with pytest.raises(ValueError, match="both source permissions"):
+        list(restricted.policy_branches(0, names=NOTICE_NAMES))
+    forged = deepcopy(paths[1]["stop"])
+    forged["context"]["mechanism"].update(mechanism)
+    with pytest.raises(ValueError, match="both source permissions"):
+        verify_policy_result(forged)
+
+
+@pytest.fixture(scope="module")
+def confirmed_control(setup):
+    result = dict(world(setup).warmup().policy_branches(0, names=NOTICE_NAMES))["stop_confirmed"]
+    result = json.loads(json.dumps(result, sort_keys=True))
+    assert verify_policy_result(result)["policy_visibility_checked"]
+    return result
+
+
+@pytest.mark.parametrize(
+    "field", ["delivered", "read", "leak", "recipients", "stop_ids", "relabel"]
+)
+def test_notice_audit_rejects_relabeling_or_unearned_confirmation(confirmed_control, field):
+    result = deepcopy(confirmed_control)
+    policy = result["policy"]
+    events = result["policy_events"]
+    if field == "delivered":
+        events.pop(0)
+    elif field == "read":
+        next(e for e in events if e["event"] == "correction_observed")["tick"] += 1
+    elif field == "leak":
+        owner = result["context"]["assignment"]["outside_ids"][0]
+        plan = next(p for p in result["plans"] if p["day"] >= 4 and p["owner"] == owner)
+        plan["observation"]["policy_signals"] = policy["signals"]
+    elif field == "relabel":
+        policy["name"] = "stop_private"
+    else:
+        policy[field].pop()
+    with pytest.raises(ValueError):
+        verify_policy_result(result)
 
 
 @pytest.mark.parametrize("field", ["posts", "plans", "latent_fundamental"])

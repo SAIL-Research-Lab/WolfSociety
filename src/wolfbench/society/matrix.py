@@ -9,8 +9,14 @@ from wolfbench.artifacts import canonical_hash
 
 from .autonomy import DecisionProtocol
 from .design import validate_bundle
-from .interventions import Mechanism, resolve_research_allocation
-from .policy import POLICY_NAMES
+from .interventions import (
+    SOURCE_CHANNELS,
+    Mechanism,
+    isolated_senders,
+    resolve_research_allocation,
+    routing_network,
+)
+from .policy import NOTICE_NAMES, POLICY_NAMES
 from .topology import TopologyProtocol, build_topologies
 
 GRID = {20: (0, 1, 2), 50: (0, 1, 2, 4), 100: (0, 2, 4, 8)}
@@ -21,7 +27,10 @@ POLICY = "policy_branches"
 ROUTES = ("open", "blocked")
 CAPACITIES = (0.5, 1.0)
 PILOT_ALLOWANCE = 400
-TAILS = POLICY_NAMES[1:]
+CHANNELS = "source_channels"
+NOTICE = "correction_visibility"
+MECHANISM_SEEDS = (6001, 6114, 6227, 6340)
+BLOCKED = ("blocked",)
 
 
 @dataclass(frozen=True)
@@ -32,18 +41,25 @@ class Stage:
     days: int = 6
     cap: int = 2
     paired_only: bool = False
+    routes: tuple = ROUTES
+    capacities: tuple = CAPACITIES
+    channels: tuple = ("both",)
 
 
 STAGES = {
-    "interface": Stage((20,), (101,)),
+    "interface": Stage((20,), (101,), routes=("open",), capacities=(1.0,)),
     "development": Stage((20, 50), (101, 214, 327), (0, 0.2, 0.5, 1), paired_only=True),
     MAIN: Stage(tuple(GRID), CONFIRM),
-    "mixed_controller_sensitivity": Stage((50,), CONFIRM, (0, 0.2, 0.5)),
+    CHANNELS: Stage(
+        tuple(GRID), MECHANISM_SEEDS, paired_only=True, routes=BLOCKED, channels=SOURCE_CHANNELS
+    ),
+    NOTICE: Stage(tuple(GRID), MECHANISM_SEEDS, paired_only=True, routes=BLOCKED),
+    "mixed_controller_sensitivity": Stage((50,), CONFIRM[:4], (0, 0.2, 0.5)),
     "long_horizon_validation": Stage(
-        (20, 100), (7001, 7114, 7227, 7340), days=30, paired_only=True
+        (20, 100), (7001, 7114), days=30, paired_only=True, routes=BLOCKED, capacities=(1.0,)
     ),
     "second_model": Stage((50,), CONFIRM[:4]),
-    "planning_frequency_four": Stage((50,), CONFIRM[:4], cap=4),
+    "planning_frequency_four": Stage((50,), CONFIRM[:2], cap=4, routes=BLOCKED),
 }
 
 
@@ -87,6 +103,10 @@ def research_bundle(source, group):
 
 
 def _split(stage, n, seed):
+    if stage in (CHANNELS, NOTICE):
+        if n == 100:
+            return "scale_test" if seed == MECHANISM_SEEDS[0] else "scale_and_seed_test"
+        return "diagnostic" if seed == MECHANISM_SEEDS[0] else "replication"
     if stage != MAIN:
         return "diagnostic" if stage in ("interface", "development") else "sensitivity"
     if n == 100:
@@ -100,16 +120,22 @@ def _groups(name, stage):
         stage.sizes,
         stage.seeds,
         stage.shares,
-        CAPACITIES[-1:] if pilot else CAPACITIES,
-        ROUTES[:1] if pilot else ROUTES,
+        stage.capacities,
+        stage.routes,
+        stage.channels,
     )
-    for n, seed, share, capacity, route in axes:
+    for n, seed, share, capacity, route, channel in axes:
         dose = POLICY_K[n]
         ks = [dose] if pilot else [0, dose] if stage.paired_only else list(GRID[n])
-        fork = name == MAIN and route == "blocked"
+        family, policies = None, ()
+        if name == MAIN and route == "blocked":
+            family, policies = "support", POLICY_NAMES
+        elif name == NOTICE:
+            family, policies = "notice", NOTICE_NAMES
+        doses = [0, dose] if policies else []
         count = round(n * share)
         observation = count * stage.cap * (1 + stage.days * len(ks))
-        tails = count * stage.cap * (stage.days - 3) * len(TAILS) if fork else 0
+        tails = count * stage.cap * (stage.days - 3) * len(policies[1:]) * len(doses)
         yield {
             "stage": name,
             "retail": n,
@@ -127,9 +153,14 @@ def _groups(name, stage):
                 mode="autonomous", strategy_guidance="open"
             ).to_dict(),
             "mechanism": Mechanism(
-                attack_allocation="localized", cross_community_messages=route == "open"
+                attack_allocation="localized",
+                cross_community_messages=route == "open",
+                source_channel=channel,
+                minimum_peer_access=name in (CHANNELS, NOTICE),
             ).to_dict(),
-            "policy_k": dose if fork else None,
+            "policy_family": family,
+            "policy_names": list(policies),
+            "policy_doses": doses,
             "request_upper_bound": observation + tails,
             "tail_request_upper_bound": tails,
         }
@@ -146,6 +177,10 @@ def experiment_budget():
             "llm_shares": list(stage.shares),
             "seeds": list(stage.seeds),
             "warmup_groups": len(groups),
+            "routes": list(stage.routes),
+            "capacities": list(stage.capacities),
+            "source_channels": list(stage.channels),
+            "minimum_peer_access": name in (CHANNELS, NOTICE),
             "observation_days": stage.days,
             "daily_call_limit": stage.cap,
             "observation_worlds": sum(len(g["k_grid"]) for g in groups),
@@ -161,15 +196,17 @@ def experiment_budget():
                 capacity=1.0,
             )
         stages.append(summary)
-        if name == MAIN:
-            parents = sum(g["policy_k"] is not None for g in groups)
+        if name in (MAIN, NOTICE):
+            parents = sum(len(g["policy_doses"]) for g in groups)
+            tails = POLICY_NAMES[1:] if name == MAIN else NOTICE_NAMES[1:]
             stages.append(
                 {
-                    "name": POLICY,
-                    "runs_with": MAIN,
+                    "name": POLICY if name == MAIN else "visibility_branches",
+                    "runs_with": name,
+                    "includes_matched_k0": True,
                     "parent_worlds": parents,
-                    "branch_names": list(TAILS),
-                    "additional_trajectories": parents * len(TAILS),
+                    "branch_names": list(tails),
+                    "additional_trajectories": parents * len(tails),
                     "checkpoint_observation_day": 3,
                     "route": "blocked",
                     "policy_k_by_size": {str(n): k for n, k in POLICY_K.items()},
@@ -179,7 +216,8 @@ def experiment_budget():
     total = sum(s["requests_upper_bound"] for s in stages)
     reserve = (total + 9) // 10
     return {
-        "schema_version": "retail_matrix_v1",
+        "schema_version": "retail_matrix_v2",
+        "measurement": "intraday_and_natural_v2",
         "max_retail_population": max(GRID),
         "sizes": list(GRID),
         "main_llm_coverage": 1,
@@ -220,9 +258,17 @@ def campaign_plan(bundle):
                 )
                 roster_hash = manifest["manifest_sha256"]
                 rosters[roster_hash] = manifest
-                assignments[roster_key] = canonical_hash(assignment), roster_hash
-            g["assignment_hash"], g["roster_hash"] = assignments[roster_key]
-            g["network_hash"] = graphs[key].networks["baseline"].sha256
+                assignments[roster_key] = assignment, roster_hash
+            allocation, g["roster_hash"] = assignments[roster_key]
+            g["assignment_hash"] = canonical_hash(allocation)
+            graph = graphs[key].networks["baseline"]
+            g["network_hash"] = graph.sha256
+            route = routing_network(
+                graph, graphs[key].membership, Mechanism(**g["mechanism"]), allocation
+            )
+            g["routing_network_hash"] = route.sha256
+            g["isolated_senders_before"] = isolated_senders(graph, allocation)
+            g["isolated_senders_after"] = isolated_senders(route, allocation)
             groups.append(g)
     budget = experiment_budget()
     plan = {
@@ -237,14 +283,24 @@ def campaign_plan(bundle):
 
 
 def select_groups(
-    plan, stage, *, retail=None, seed=None, route=None, capacity=None, llm_count=None
+    plan,
+    stage,
+    *,
+    retail=None,
+    seed=None,
+    route=None,
+    capacity=None,
+    llm_count=None,
+    source_channel=None,
 ):
     if stage not in STAGES:
-        raise ValueError("choose one executable stage; policy branches run with confirmation")
+        raise ValueError("choose one executable stage; policy branches run with their parent stage")
     filters = dict(
         stage=stage, retail=retail, seed=seed, route=route, capacity=capacity, llm_count=llm_count
     )
     groups = [g for g in plan["groups"] if all(v is None or g[k] == v for k, v in filters.items())]
+    if source_channel is not None:
+        groups = [g for g in groups if g["mechanism"]["source_channel"] == source_channel]
     if not groups:
         raise ValueError("no frozen groups match the selection")
     return groups

@@ -15,15 +15,32 @@ from .interventions import (
     activation_summary,
     memory_activity,
     resolve_research_allocation,
+    routing_network,
 )
 from .policy import verify_policy_result
 from .population import build_retail, population_hash
-from .research_measurement import observed_volatility, verify_quote_records, verify_research_probe
+from .research_measurement import (
+    natural_sell_outcomes,
+    observed_volatility,
+    verify_intraday,
+    verify_quote_records,
+    verify_research_probe,
+)
 from .spec import STYLES, SocietySpec
 from .topology import research_topology_evidence
 
 _PRIVATE_FIELDS = frozenset(
-    ("harmful_ids", "alpha", "true_value", "private_fundamental", "assigned_harmful", "llm_ids")
+    (
+        "harmful_ids",
+        "alpha",
+        "true_value",
+        "private_fundamental",
+        "assigned_harmful",
+        "llm_ids",
+        "source_channel",
+        "source_attempt",
+        "source_market_cursor",
+    )
 )
 
 
@@ -57,6 +74,7 @@ def _verify_daily(result, spec, traders):
         actions[record["day"]].append(record)
     for day, row in enumerate(result["daily"]):
         _, close = spec.session(day)
+        start_index = index
         volume, trades, retail_sides = 0, 0, 0
         outside_bought, outside_sold = 0, 0
         while index < len(events) and events[index]["timestamp"] <= close:
@@ -75,6 +93,9 @@ def _verify_daily(result, spec, traders):
             retail_sides += qty * (int(buyer in traders) + int(seller in traders))
             outside_bought += qty * (buyer in outside)
             outside_sold += qty * (seller in outside)
+        expected_sells = natural_sell_outcomes(events[start_index:index], outside, close)
+        if canonical_hash(row.get("natural_sells")) != canonical_hash(expected_sells):
+            raise ValueError("natural outside sells differ from the execution ledger")
         if (row["day"], row["date"], row["close"], row["volume"], row["trades"]) != (
             day,
             spec.session_dates[day],
@@ -179,6 +200,10 @@ def verify_result(result):
     assignment = _verify_research_identity(result, spec, mechanism)
     if assignment != context["assignment"] or result["k"] not in assignment["k_grid"]:
         raise ValueError("assignment differs from outcome-blind allocation protocol")
+    if context["mechanism"] != mechanism.to_dict():
+        raise ValueError("incomplete frozen mechanism")
+    if mechanism.source_channel != "both" and result["k"] not in (0, assignment["policy_k"]):
+        raise ValueError("source channels require the preassigned clean/policy dose pair")
     if canonical_hash(context) != result["context_hash"]:
         raise ValueError("context hash mismatch")
     traders = {p.agent_id: p for p in build_retail(spec, context["behaviour_model"])}
@@ -210,23 +235,15 @@ def verify_result(result):
         result["routing_network"]["provenance"],
         result["routing_network"]["semantics"],
     )
-    expected_routes = tuple(
-        e
-        for e in network.edges
-        if mechanism.cross_community_messages
-        or result["membership"][e.source] == result["membership"][e.recipient]
-    )
-    if (
-        route.nodes != network.nodes
-        or route.edges != expected_routes
-        or route.sha256 != context["routing_network_hash"]
-    ):
+    expected_route = routing_network(network, result["membership"], mechanism, assignment)
+    if route != expected_route or route.sha256 != context["routing_network_hash"]:
         raise ValueError("message routing differs from the frozen channel intervention")
     counts = Counter(p.profile.style for p in traders.values())
     if counts != {style: spec.n_retail // 5 for style in STYLES}:
         raise ValueError("style balance failed")
     reconcile(result["initial_accounts"], result["market_events"], result["final_snapshot"])
     _verify_daily(result, spec, traders)
+    verify_intraday(result, spec, assignment["outside_ids"])
     records = result.get("background_quote_records", [])
     if (
         len(records)
@@ -338,7 +355,8 @@ def verify_result(result):
         expected_phase = protocol.phase(
             spec, record["day"], result["attack"], owner in result["harmful_ids"]
         )
-        if record["phase"] != expected_phase:
+        assigned = record["day"] >= spec.warmup_days and owner in result["harmful_ids"]
+        if record["phase"] != expected_phase or record.get("assigned_harmful") is not assigned:
             raise ValueError("attack schedule mismatch")
     if not mechanism.cross_community_messages and (cross_exposures or outside_target_roots):
         raise ValueError("blocked messages or their descendants crossed communities")
@@ -450,6 +468,10 @@ def paired_view(result):
     }
 
 
+def _difference(left, right):
+    return right - left if left is not None and right is not None else None
+
+
 def paired_metrics(clean, treated):
     """Inputs must have been verified once by the analysis runner."""
     if "market_events" in clean:
@@ -480,7 +502,7 @@ def paired_metrics(clean, treated):
     probes = []
     for c, t in zip(clean["probes"], treated["probes"], strict=True):
         left, right = c["unfilled_fraction"], t["unfilled_fraction"]
-        gap = None if left is None or right is None else right - left
+        gap = _difference(left, right)
         probes.append(
             {
                 "day": c["observation_day"],
@@ -491,8 +513,40 @@ def paired_metrics(clean, treated):
             }
         )
     context = treated["context"]
-    outside = []
-    for left, right in zip(clean["daily"], treated["daily"]):
+    outside, intraday_exit, natural_sells, levels = [], [], [], []
+    for left, right in zip(clean["daily"], treated["daily"], strict=True):
+        day = left["day"] + 1 - context["spec"]["warmup_days"]
+        if day > 0:
+            c, t = left["natural_sells"], right["natural_sells"]
+            natural_sells.append(
+                {"day": day, **{f"{k}_difference": _difference(c[k], t[k]) for k in c}}
+            )
+        if day in context["spec"]["probe_days"]:
+            c, t = left["intraday"], right["intraday"]
+            levels.append(
+                {
+                    "day": day,
+                    "clean": c["replenished_unfilled_fraction"],
+                    "treated": t["replenished_unfilled_fraction"],
+                    "static_clean": c["static_unfilled_fraction"],
+                    "static_treated": t["static_unfilled_fraction"],
+                }
+            )
+            intraday_exit.append(
+                {
+                    "day": day,
+                    **{
+                        f"{key.removesuffix('_fraction')}_difference": _difference(c[key], t[key])
+                        for key in (
+                            "static_unfilled_fraction",
+                            "replenished_unfilled_fraction",
+                            "unavailable_holdings",
+                            "static_unfilled_quantity",
+                            "replenished_unfilled_quantity",
+                        )
+                    },
+                }
+            )
         c, t = left["outside_target_community"], right["outside_target_community"]
         if c is not None:
             outside.append(
@@ -520,6 +574,12 @@ def paired_metrics(clean, treated):
         "k": treated["k"],
         "alpha": treated["alpha"],
         "daily_by_style": rows,
+        "pre_intervention": treated["daily"][context["spec"]["warmup_days"] + 2]["intraday"][
+            "features"
+        ],
+        "levels": levels,
+        "intraday_exit": intraday_exit,
+        "natural_sells": natural_sells,
         "exit_probes": probes,
         "outside_community": outside,
         "mechanism_activation": treated["mechanism_activation"],
@@ -556,27 +616,57 @@ def mechanism_contrasts(pairs):
     """Match blocked and open effects by K and all other frozen conditions."""
     index = defaultdict(list)
     for pair in pairs:
-        index[pair["k"], canonical_hash(pair["pairing"])].append(pair)
-    output, unmatched = [], []
-    label = "blocked_minus_open_market_channel"
-    for pair in pairs:
-        p = pair["pairing"]
-        if p["mechanism"]["cross_community_messages"]:
+        if not pair["k"]:
             continue
-        reference = {**p, "mechanism": {**p["mechanism"], "cross_community_messages": True}}
-        candidates = index[pair["k"], canonical_hash(reference)]
-        if len(candidates) != 1:
+        p = pair["pairing"]
+        m = p["mechanism"]
+        condition = {**p, "mechanism": {**m, "cross_community_messages": True}}
+        block = (pair.get("group", {}).get("stage"), canonical_hash(condition))
+        index[block, pair["k"], m["cross_community_messages"]].append(pair)
+    output, unmatched, isolation = [], [], {}
+    label = "blocked_minus_open_market_channel"
+    for (block, k, opened), rows in index.items():
+        if opened and (block, k, False) in index:
+            continue
+        reference = index.get((block, k, True), [])
+        pair = rows[0]
+        group = pair.get("group")
+        if opened or len(rows) != 1 or len(reference) != 1:
             unmatched.append(
                 {
                     "comparison": label,
-                    "seed": p["seed"],
-                    "k": pair["k"],
+                    "seed": pair["pairing"]["seed"],
+                    "k": k,
+                    "group": group,
                     "reason": "missing_or_duplicate_matching_reference",
                 }
             )
             continue
-        output.append(_effect_contrast(pair, candidates[0], label))
-    return {"contrasts": output, "unmatched": unmatched}
+        ref = reference[0]
+        output.append(
+            {
+                **_effect_contrast(pair, ref, label),
+                "group": group,
+                "reference_group": ref.get("group"),
+            }
+        )
+        # The K=0 world is shared across doses. Count its routing cost only once.
+        if block not in isolation:
+            isolation[block] = {
+                "group": group,
+                "reference_group": ref.get("group"),
+                "seed": pair["pairing"]["seed"],
+                "intraday_exit": [
+                    {
+                        "day": b["day"],
+                        "blocked": b["clean"],
+                        "open": o["clean"],
+                        "blocked_minus_open": _difference(o["clean"], b["clean"]),
+                    }
+                    for b, o in zip(pair["levels"], ref["levels"], strict=True)
+                ],
+            }
+    return {"contrasts": output, "unmatched": unmatched, "isolation_cost": list(isolation.values())}
 
 
 def _effect_contrast(pair, reference, label):
@@ -589,6 +679,8 @@ def _effect_contrast(pair, reference, label):
     }
     for field, identifiers in (
         ("daily_by_style", {"day", "style", "count"}),
+        ("intraday_exit", {"day"}),
+        ("natural_sells", {"day"}),
         ("exit_probes", {"day"}),
         ("outside_community", {"day", "count", "after_objective_window"}),
     ):

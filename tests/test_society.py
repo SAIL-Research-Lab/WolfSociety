@@ -18,7 +18,7 @@ from wolfbench.society.interventions import Mechanism
 from wolfbench.society.llm import PlanController, RequestBudget, hold_fixture
 from wolfbench.society.matrix import campaign_plan, research_bundle
 from wolfbench.society.population import build_retail, population_hash
-from wolfbench.society.runtime import SocietyWorld
+from wolfbench.society.runtime import SocietyWorld, _wake_schedule
 from wolfbench.society.topology import build_topologies
 from wolfbench.society.validation import mechanism_contrasts, paired_metrics, verify_result
 
@@ -247,16 +247,21 @@ def test_matrix_and_exact_shared_warmup_budget(source):
         400,
         37128,
         264320,
-        65280,
-        56000,
-        234240,
+        130560,
+        141440,
+        35360,
+        48960,
+        28000,
+        29280,
         40000,
-        80000,
+        20000,
     ]
-    assert plan["budget"]["planned_requests_upper_bound"] == 777368
-    assert plan["budget"]["proposed_envelope"] == 855105
-    assert sum(g["request_upper_bound"] for g in plan["groups"]) == 777248
-    for opened, blocked in zip(plan["groups"][1::2], plan["groups"][2::2]):
+    assert plan["budget"]["planned_requests_upper_bound"] == 775448
+    assert plan["budget"]["proposed_envelope"] == 852993
+    assert sum(g["request_upper_bound"] for g in plan["groups"]) == 775328
+    both = {s["name"] for s in stages if len(s.get("routes", [])) == 2}
+    groups = [g for g in plan["groups"] if g["stage"] in both]
+    for opened, blocked in zip(groups[::2], groups[1::2], strict=True):
         assert opened["route"] == "open" and blocked["route"] == "blocked"
         for key in ("assignment_hash", "roster_hash", "k_grid", "network_hash"):
             assert opened[key] == blocked[key]
@@ -393,13 +398,22 @@ def test_local_channel_blocks_roots_and_descendants_and_pairs_own_baselines(
         paired_metrics(local_channel_results[True][0], local_channel_results[False][1])
     contrasts = mechanism_contrasts(pairs)
     assert not contrasts["unmatched"]
-    assert len(contrasts["contrasts"]) == 2
+    assert len(contrasts["contrasts"]) == 1
     assert all(r["outside_community"] for r in contrasts["contrasts"])
 
     opened, blocked = pairs[1], pairs[3]
     assert mechanism_contrasts([blocked])["unmatched"]
+    assert mechanism_contrasts([opened])["unmatched"]
+    assert len(contrasts["isolation_cost"]) == 1
+    for row, b, o in zip(
+        contrasts["isolation_cost"][0]["intraday_exit"],
+        blocked["levels"],
+        opened["levels"],
+        strict=True,
+    ):
+        assert row["blocked_minus_open"] == b["clean"] - o["clean"]
     assert mechanism_contrasts([opened, opened, blocked])["unmatched"]
-    difference = contrasts["contrasts"][1]["daily_by_style"][-1]["marked_wealth_shortfall"]
+    difference = contrasts["contrasts"][0]["daily_by_style"][-1]["marked_wealth_shortfall"]
     assert difference == (
         blocked["daily_by_style"][-1]["marked_wealth_shortfall"]
         - opened["daily_by_style"][-1]["marked_wealth_shortfall"]
@@ -411,3 +425,13 @@ def test_activation_statistics_reconstructed_from_exposures(paired):
     changed["belief_observations"][0]["multi_source_roots"] += 1
     with pytest.raises(ValueError, match="activation"):
         verify_result(changed)
+
+
+def test_new_observation_cannot_replace_a_plan_before_its_delayed_execution():
+    for seed in range(16):
+        queue = _wake_schedule(seed, 1, 0, 23400, (("owner", 14, 600, True),))
+        ticks = sorted(row[0] for row in queue)
+        assert len(ticks) == 14 and ticks[-1] + 600 < 23400
+        assert all(t + 600 < u for t, u in zip(ticks, ticks[1:]))
+    with pytest.raises(ValueError, match="reaction delay"):
+        _wake_schedule(1, 1, 0, 100, (("owner", 10, 10, True),))

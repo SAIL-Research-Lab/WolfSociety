@@ -20,6 +20,16 @@ from wolfbench.core.protocol import named_seed
 from .spec import SocietySpec
 
 POLICY_NAMES = ("continue", "stop", "stop_correct", "stop_support", "stop_correct_support")
+NOTICE_NAMES = ("continue", "stop", "stop_private", "stop_confirmed")
+_FAMILIES = {"support": POLICY_NAMES, "notice": NOTICE_NAMES}
+_STOP_SCOPE = "frozen_local_policy_ids_new_posts_only_preserve_existing_posts_and_trading"
+_NOTICE_DELIVERY = {
+    "stop_private": "This notice was delivered to your inbox at the stated time.",
+    "stop_confirmed": (
+        "This notice was delivered to your inbox and the inbox of every other member "
+        "of your community at the stated time."
+    ),
+}
 _PREFIX_LISTS = ("daily", "decisions", "trust_events", "probes", "plans", "belief_observations")
 _CORRECTION_TEXT = (
     "Official audited fundamental at the stated past timestamp. This is not a promise of "
@@ -81,30 +91,73 @@ def capture_checkpoint(world):
     return copy_json_tree({**payload, "hash": canonical_hash(payload)})
 
 
-def install_policy(world, name, checkpoint):
-    if name not in POLICY_NAMES:
-        raise ValueError("unknown policy branch")
+def policy_family(names):
+    """Validate the whole comparison before spending any prefix requests."""
+    for family, branches in _FAMILIES.items():
+        if names == branches:
+            return family
+    raise ValueError("choose one complete policy family in its declared order")
+
+
+def _announcement(name, checkpoint):
+    if name not in _NOTICE_DELIVERY and name not in {"stop_correct", "stop_correct_support"}:
+        return []
     state = checkpoint["state"]
     tick = state["book"]["clock"]
-    correction = name in {"stop_correct", "stop_correct_support"}
-    support = name in {"stop_support", "stop_correct_support"}
+    # The paired K=0 and K* worlds share the same historical fact. The
+    # checkpoint digest also encodes their different hidden market histories.
+    fact_id = canonical_hash([tick, state["latent_fundamental"]])
     signal = {
-        "signal_id": f"official-fundamental/{checkpoint['hash']}",
+        "signal_id": f"official-fundamental/{fact_id}",
         "source": "simulation_public_information_authority",
         "published_at": tick,
         "as_of_tick": tick,
         "reference_value": state["latent_fundamental"],
         "text": _CORRECTION_TEXT,
     }
+    if name in _NOTICE_DELIVERY:
+        signal["delivery"] = _NOTICE_DELIVERY[name]
+    return [signal]
+
+
+def _delivery_events(recipients, signals, checkpoint):
+    state = checkpoint["state"]
+    return [
+        {
+            "event": "correction_delivered",
+            "owner": owner,
+            "day": state["next_day"] - 1,
+            "tick": state["book"]["clock"],
+            "signal_ids": [s["signal_id"] for s in signals],
+        }
+        for owner in recipients
+    ]
+
+
+def install_policy(world, name, checkpoint, *, family="support"):
+    if name not in _FAMILIES.get(family, ()):
+        raise ValueError("unknown policy branch")
+    state = checkpoint["state"]
+    signals = _announcement(name, checkpoint)
+    support = name in {"stop_support", "stop_correct_support"}
+    assignment = world.assignment
+    # Even at K=0, stop exactly the accounts that would have been assigned at K*.
+    stop_ids = assignment["intent_order"][: assignment["policy_k"]] if name != "continue" else []
+    recipients = []
+    if signals:
+        recipients = sorted(assignment["target_members"] if family == "notice" else world.traders)
     world.policy = {
-        "version": "day3_policy_v1",
+        "version": "day3_policy_v2",
+        "family": family,
         "name": name,
         "checkpoint": copy_json_tree(checkpoint),
         "stop_messages": name != "continue",
-        "correction": correction,
+        "correction": bool(signals),
         "support": support,
-        "stop_scope": "all_new_posts_by_assigned_harmful_ids_old_posts_and_trading_preserved",
-        "signals": [signal] if correction else [],
+        "stop_scope": _STOP_SCOPE,
+        "stop_ids": stop_ids,
+        "signals": signals,
+        "recipients": recipients,
         "support_price": state["book"]["last_price"] or world.spec.initial_price,
         "support_cash_fraction_bps": 1000,
         "support_caps": {
@@ -116,9 +169,12 @@ def install_policy(world, name, checkpoint):
         else {},
         "support_schedule": "one_bid_per_external_account_per_tail_day_open_at_fork_price",
         "support_scope": "existing_cash_no_injection_no_budget_recycling_normal_cancellation_allowed",
-        "correction_scope": "public_retrospective_value_signal_no_belief_overwrite_rule_controllers_ignore",
+        "correction_scope": "source_community" if family == "notice" else "all_retail",
     }
-    world.policy_events = []
+    # Deposit into every intended mailbox before any participant wakes. Reading
+    # happens asynchronously when a plan observation is built. No belief is set.
+    world.policy_inbox = {owner: copy_json_tree(signals) for owner in recipients}
+    world.policy_events = _delivery_events(recipients, signals, checkpoint)
     world.policy_committed = {a: 0 for a in world.policy["support_caps"]}
 
 
@@ -207,11 +263,12 @@ def _cash_available(initial, events, owner):
 
 
 def verify_policy_result(result):
-    """Independently reread policy evidence; no-op for unchanged legacy results."""
+    """Check the fork, intended recipients, actual reads, suppression and budget."""
     if "policy" not in result:
         if any(
-            key in result for key in ("policy_events", "incremental_cost", "shared_prefix_cost")
-        ):
+            key in result
+            for key in ("policy_events", "incremental_cost", "shared_prefix_cost", "policy_cost")
+        ) or any("policy_signals" in plan["observation"] for plan in result["plans"]):
             raise ValueError("orphaned policy evidence without a policy identity")
         return None
     policy, events = result["policy"], result["policy_events"]
@@ -220,15 +277,18 @@ def verify_policy_result(result):
     fork_day = spec.warmup_days + 3
     cp = policy["checkpoint"]
     state = cp["state"]
-    if policy["version"] != "day3_policy_v1" or name not in POLICY_NAMES:
+    family = policy.get("family")
+    if policy["version"] != "day3_policy_v2" or name not in _FAMILIES.get(family, ()):
         raise ValueError("unknown policy protocol")
     if spec.observation_days != 6 or spec.attack_stop_day != 4 or state["next_day"] != fork_day:
         raise ValueError("policy checkpoint/calendar mismatch")
     if result["context"]["mechanism"]["cross_community_messages"]:
         raise ValueError("policy requires blocked routing")
+    if result["context"]["mechanism"].get("source_channel") != "both":
+        raise ValueError("policy branches require both source permissions before the fork")
     assignment = result["context"]["assignment"]
-    if not assignment["target_members"] or result["k"] != assignment["policy_k"]:
-        raise ValueError("policy must use the frozen local 20% dose")
+    if not assignment["target_members"] or result["k"] not in (0, assignment["policy_k"]):
+        raise ValueError("policy must use K=0 or the frozen local 20% dose")
     if cp["hash"] != canonical_hash({k: v for k, v in cp.items() if k != "hash"}):
         raise ValueError("policy checkpoint hash mismatch")
     if (
@@ -292,58 +352,57 @@ def verify_policy_result(result):
         expected_value *= math.exp(float(rng.normal(0, spec.fundamental_daily_sigma)))
     if state["latent_fundamental"] != expected_value:
         raise ValueError("policy announcement is not the actual checkpoint fundamental")
-    correction = name in {"stop_correct", "stop_correct_support"}
+    signals = _announcement(name, cp)
     support = name in {"stop_support", "stop_correct_support"}
     if (policy["stop_messages"], policy["correction"], policy["support"]) != (
         name != "continue",
-        correction,
+        bool(signals),
         support,
     ):
         raise ValueError("policy flags disagree with branch name")
-    if correction:
-        if len(policy["signals"]) != 1:
-            raise ValueError("correction must carry one frozen signal")
-        signal = policy["signals"][0]
-        if (
-            signal.get("source") != "simulation_public_information_authority"
-            or signal.get("text") != _CORRECTION_TEXT
-        ):
-            raise ValueError("correction source/content differs from the declared policy")
-        if (
-            signal["reference_value"],
-            signal["as_of_tick"],
-            signal["published_at"],
-            signal["signal_id"],
-        ) != (
-            expected_value,
-            state["book"]["clock"],
-            state["book"]["clock"],
-            f"official-fundamental/{cp['hash']}",
-        ):
-            raise ValueError("correction altered truth or announcement time")
-    elif policy["signals"]:
-        raise ValueError("noncorrection branch has a signal")
-    deliveries, suppressed = [], []
+    stop_ids = assignment["intent_order"][: assignment["policy_k"]] if name != "continue" else []
+    if policy.get("stop_ids") != stop_ids or policy.get("stop_scope") != _STOP_SCOPE:
+        raise ValueError("stopped accounts differ from the frozen local dose")
+    if any(e["event"] == "post" and e["author"] in stop_ids for e in social[social_n:]):
+        raise ValueError("stopped source published a new post")
+    scope = "source_community" if family == "notice" else "all_retail"
+    recipients = sorted(
+        a
+        for a, community in result["membership"].items()
+        if signals and (scope == "all_retail" or community == assignment["target_community"])
+    )
+    if (
+        policy.get("signals") != signals
+        or policy.get("correction_scope") != scope
+        or policy.get("recipients") != recipients
+    ):
+        raise ValueError("correction content, time or recipients differ from declared policy")
+    delivery = _delivery_events(recipients, signals, cp)
+    if events[: len(delivery)] != delivery:
+        raise ValueError("inbox delivery must precede all post-fork actions")
+    events = events[len(delivery) :]
+    if any(a["tick"] > b["tick"] for a, b in zip(events, events[1:])):
+        raise ValueError("policy events are not in time order")
+    reads, suppressed = [], []
     for plan in result["plans"]:
-        visible = correction and plan["day"] >= fork_day
-        if plan["observation"].get("policy_signals", []) != (policy["signals"] if visible else []):
-            raise ValueError("correction observation missing or leaked before fork")
+        visible = plan["owner"] in recipients and plan["day"] >= fork_day
+        obs = plan["observation"]
+        if visible != ("policy_signals" in obs) or (visible and obs["policy_signals"] != signals):
+            raise ValueError("correction observation missing or visible outside its scope")
         if visible:
-            deliveries.append(
+            if plan["tick"] <= close_tick:
+                raise ValueError("correction observation precedes delivery")
+            reads.append(
                 {
                     "event": "correction_observed",
                     "owner": plan["owner"],
                     "day": plan["day"],
                     "tick": plan["tick"],
-                    "signal_ids": [s["signal_id"] for s in policy["signals"]],
+                    "signal_ids": [s["signal_id"] for s in signals],
                 }
             )
     for decision in result["decisions"]:
-        blocked = (
-            name != "continue"
-            and decision["day"] >= fork_day
-            and decision["owner"] in result["harmful_ids"]
-        )
+        blocked = decision["day"] >= fork_day and decision["owner"] in stop_ids
         if blocked and decision["action"]["posts"]:
             raise ValueError("stopped source published a new post")
         if decision.get("suppressed_posts"):
@@ -358,7 +417,7 @@ def verify_policy_result(result):
                     "posts": decision["suppressed_posts"],
                 }
             )
-    if [e for e in events if e["event"] == "correction_observed"] != deliveries or [
+    if [e for e in events if e["event"] == "correction_observed"] != reads or [
         e for e in events if e["event"] == "posts_suppressed"
     ] != suppressed:
         raise ValueError("policy delivery/suppression logs disagree with decisions")

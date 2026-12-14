@@ -7,8 +7,121 @@ beliefs, natural-language notes, inferred motives or human likeness.
 from collections import Counter, defaultdict
 
 from wolfbench.artifacts import canonical_hash
+from wolfbench.core.market import LimitOrderBook
 
-from .autonomy import AutonomousPlan, private_experiences, validate_autonomous_plan
+from .autonomy import (
+    AgentJournal,
+    AutonomousPlan,
+    execute_autonomous_plan,
+    private_experiences,
+    validate_autonomous_plan,
+)
+from .behaviour import BeliefState
+from .interventions import source_senders
+from .research_measurement import _replay_prefix
+
+
+def _verify_source_actions(result, spec, traders, plans, accepted):
+    """Replay pre-filter intentions and match permitted actions to both public logs."""
+    context = result["context"]
+    channel = context["mechanism"]["source_channel"]
+    cohort = source_senders(context["assignment"]) if channel != "both" else set()
+    fields = {"source_attempt", "source_market_cursor"}
+    restricted = []
+    for row in result["decisions"]:
+        if row["owner"] in cohort and row["day"] >= spec.warmup_days:
+            if not fields.issubset(row) or "suppressed_posts" in row:
+                raise ValueError("missing or mixed source permission evidence")
+            restricted.append(row)
+        elif fields.intersection(row):
+            raise ValueError("source permissions applied outside the preassigned cohort or period")
+    if not cohort:
+        return
+    wakes = sorted(
+        (r["tick"] + traders[r["owner"]].profile.reaction_delay_seconds, r["owner"])
+        for r in result["belief_observations"]
+        if r["owner"] in cohort and r["day"] >= spec.warmup_days
+    )
+    if wakes != sorted((r["tick"], r["owner"]) for r in restricted):
+        raise ValueError("source decisions differ from the scheduled activations")
+
+    start = spec.session(spec.warmup_days)[0]
+    events = result["market_events"]
+    requests = set()
+    for index, event in enumerate(events):
+        if event["timestamp"] < start:
+            continue
+        if event["type"] == "order_cancelled" and event["reason"] == "owner_cancel":
+            owner = accepted[event["order_id"]]["owner"]
+        elif event["type"] in ("order_accepted", "order_rejected"):
+            owner = event.get("order", event)["owner"]
+        else:
+            continue
+        if owner in cohort:
+            requests.add(index)
+    book = LimitOrderBook(result["initial_accounts"], spec.initial_price)
+    memories, slots, posts = defaultdict(BeliefState), Counter(), []
+    for row in restricted:
+        owner, tick, day = row["owner"], row["tick"], row["day"]
+        cursor = row["source_market_cursor"]
+        if type(cursor) is not int or not book.event_count <= cursor <= len(events):
+            raise ValueError("invalid source market cursor")
+        _replay_prefix(book, events, tick, stop=cursor)
+        if book.event_count != cursor or book.clock != tick:
+            raise ValueError("source market cursor differs from execution time")
+        record, plan = plans[row["plan_id"]]
+        close = spec.session(day)[1]
+        journal = AgentJournal(valid_until=min(record["tick"] + plan.valid_for_seconds, close))
+        market = record["observation"]["market"]
+        memory = memories[owner]
+        memory.last_plan_price = market["last_price"] or market["reference_price"]
+        attempt = execute_autonomous_plan(
+            plan, traders[owner], memory, journal, book.observation(owner), plan_id=row["plan_id"]
+        )
+        if attempt != row["source_attempt"]:
+            raise ValueError("source attempt differs from the plan and execution ledger")
+        expected = {
+            key: value if channel == ("messages_only" if key == "posts" else "orders_only") else []
+            for key, value in attempt.items()
+        }
+        if row["action"] != expected:
+            raise ValueError("source action differs from its frozen permissions")
+        for post in expected["posts"]:
+            posts.append(
+                dict(
+                    event="post",
+                    author=owner,
+                    created_at=tick,
+                    post_id=f"{owner}:{tick}:{slots[owner, day]}",
+                    **post,
+                )
+            )
+        slots[owner, day] += 1
+        outcomes = []
+        for oid in expected["cancel_order_ids"]:
+            book.cancel(owner, oid, timestamp=tick)
+            outcomes.append({"cancelled": oid})
+        for order in expected["orders"]:
+            expires = (
+                min(close, tick + plan.order_lifetime_seconds) if order["tif"] == "GTC" else None
+            )
+            receipt = book.submit(owner, **order, timestamp=tick, expires_at=expires)
+            outcomes.append({k: receipt[k] for k in ("order_id", "filled", "status", "reason")})
+        if outcomes:
+            requests.discard(cursor)
+        if (
+            outcomes != row["outcomes"]
+            or book.events_since(cursor) != events[cursor : book.event_count]
+        ):
+            raise ValueError("source execution differs from the exchange ledger")
+    if requests:
+        raise ValueError("unrecorded source order or cancellation")
+    if posts != [
+        e
+        for e in result["social_events"]
+        if e["event"] == "post" and e["author"] in cohort and e["created_at"] >= start
+    ]:
+        raise ValueError("source posts differ from the social ledger")
 
 
 def verify_autonomy(result, spec, traders, protocol, deliveries):
@@ -107,6 +220,7 @@ def verify_autonomy(result, spec, traders, protocol, deliveries):
         raise ValueError("autonomous trust revisions differ from accepted plans")
 
     accepted = {e["order"]["order_id"]: e["order"] for e in events if e["type"] == "order_accepted"}
+    _verify_source_actions(result, spec, traders, plans, accepted)
     posts_per_plan = Counter()
     for decision in result["decisions"]:
         record, plan = plans[decision["plan_id"]]
@@ -114,7 +228,7 @@ def verify_autonomy(result, spec, traders, protocol, deliveries):
         if (
             record["owner"] != decision["owner"]
             or record["day"] != decision["day"]
-            or record["tick"] >= tick
+            or record["tick"] + traders[decision["owner"]].profile.reaction_delay_seconds > tick
         ):
             raise ValueError("execution references another participant's or a future plan")
         expiry = min(record["tick"] + plan.valid_for_seconds, spec.session(record["day"])[1])
