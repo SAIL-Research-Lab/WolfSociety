@@ -48,6 +48,7 @@ from .llm import (
     verify_primary_binding,
 )
 from .matrix import (
+    BRIDGE,
     CHANNELS,
     NOTICE,
     STAGES,
@@ -55,6 +56,7 @@ from .matrix import (
     research_bundle,
     select_groups,
 )
+from .path_audit import path_audit, path_trace
 from .preflight import client_binding, client_identity
 from .runtime import SocietyWorld
 from .topology import build_topologies
@@ -749,6 +751,7 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False, observer=None, o
                 else None
             )
         verified, requests, checkpoints, controls, delivery = {}, {}, {}, {}, {}
+        paths = {}
         for row in group["worlds"] + tails:
             path = (batch / row["path"]).resolve()
             if path.parent != directory or file_sha256(path) != row["sha256"]:
@@ -787,6 +790,7 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False, observer=None, o
             ):
                 raise ValueError("campaign identity or incremental cost mismatch")
             profiles = {p["agent_id"]: p["profile"] for p in result["population"]}
+            wire = {}
             for record in result["plans"]:
                 if record["controller"] == "llm":
                     objective = (
@@ -810,6 +814,11 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False, observer=None, o
                     digest = canonical_hash([request.system, request.user, request.seed, wire_plan])
                     if requests.setdefault(record["plan_id"], digest) != digest:
                         raise ValueError("inconsistent shared prefix")
+                    if g["stage"] in (BRIDGE, CHANNELS):
+                        wire[record["plan_id"]] = (
+                            canonical_hash([request.system, request.user, request.seed]),
+                            canonical_hash(wire_plan),
+                        )
             policy = result.get("policy")
             k, view = row["k"], paired_view(result)
             if (policy is not None) != (k in g["policy_doses"]):
@@ -844,6 +853,8 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False, observer=None, o
                 verified[k] = view
                 if g["llm_count"] == g["retail"]:
                     delivery[k] = source_diagnostics(result)
+                if wire:
+                    paths[k] = path_trace(result, wire)
             checked.append({"batch": str(batch), "path": row["path"], "sha256": row["sha256"]})
             del result
         _verify_requests(directory / "requests.jsonl", group, requests, plan["backend"], on_request)
@@ -856,6 +867,8 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False, observer=None, o
                 row = {"group": g, **metric}
                 if delivery:
                     row["source_diagnostics"] = {"clean": delivery[0], "treated": delivery[k]}
+                if paths:
+                    row["path_audit"] = path_audit(paths[0], paths[k], g["mechanism"], metric)
                 pairs.append(row)
     return pairs, checked, policies
 
@@ -873,7 +886,7 @@ def _source_contrasts(pairs):
         if channel in block:
             raise ValueError("duplicate source channel in analysis")
         block[channel] = row
-    contrasts, unmatched = [], []
+    contrasts, interactions, unmatched = [], [], []
     for (_, identity), rows in blocks.items():
         base = rows.get("neither")
         for name in ("messages_only", "orders_only", "both"):
@@ -882,7 +895,21 @@ def _source_contrasts(pairs):
                 continue
             effect = _effect_contrast(rows[name], base, name + "_minus_neither")
             contrasts.append({**effect, "group": rows[name]["group"]})
-    return {"contrasts": contrasts, "unmatched": unmatched}
+        if len(rows) == 4:
+            # Subtract the gain from adding orders without messages from
+            # the corresponding gain when messages are already allowed.
+            joint = _effect_contrast(rows["both"], rows["messages_only"], "orders_with_messages")
+            solo = _effect_contrast(rows["orders_only"], base, "orders_without_messages")
+            joint["pairing"] = rows["both"]["pairing"]
+            effect = _effect_contrast(joint, solo, "source_channel_interaction")
+            interactions.append(
+                {
+                    **effect,
+                    "estimand": "delta_both - delta_messages_only - delta_orders_only + delta_neither",
+                    "group": rows["both"]["group"],
+                }
+            )
+    return {"contrasts": contrasts, "interactions": interactions, "unmatched": unmatched}
 
 
 def _bid_changes(before, after):

@@ -82,6 +82,30 @@ def test_idle_wake_and_its_decision_cannot_move_together(scenario):
         verify_result({**result, "belief_observations": wakes, "decisions": actions})
 
 
+def test_trigger_labels_are_checked_against_the_actual_wake(scenario):
+    result, _, _ = scenario
+    plans = result["plans"].copy()
+    assert tuple(plans[0]["triggers"]) == ("new_session",)
+    plans[0] = {**plans[0], "triggers": ["messages"]}
+    with pytest.raises(ValueError, match="planning triggers"):
+        verify_result({**result, "plans": plans})
+
+
+def test_deleting_a_later_trigger_and_its_plan_is_not_an_idle_wake(scenario):
+    result, _, _ = scenario
+    wakes = result["belief_observations"].copy()
+    i, plan = next(
+        (i, p) for i, p in enumerate(result["plans"]) if "new_session" not in p["triggers"]
+    )
+    j = next(
+        j for j, w in enumerate(wakes) if (w["tick"], w["owner"]) == (plan["tick"], plan["owner"])
+    )
+    wakes[j] = {**wakes[j], "replanned": False}
+    plans = result["plans"][:i] + result["plans"][i + 1 :]
+    with pytest.raises(ValueError, match="planning triggers"):
+        verify_result({**result, "plans": plans, "belief_observations": wakes})
+
+
 @pytest.mark.parametrize(
     "field", ["belief_observations", "plans", "decisions", "background_quote_records"]
 )

@@ -23,6 +23,7 @@ from .market import initial_accounts
 from .policy import verify_policy_result
 from .population import build_retail, population_hash
 from .research_measurement import (
+    _execution_cursor,
     natural_sell_outcomes,
     observed_volatility,
     verify_intraday,
@@ -448,17 +449,7 @@ def _verify_observation_cursors(plans, events, support_ids):
     cursor = 0
     for plan in plans:
         tick = plan["tick"]
-        while cursor < len(events) and events[cursor]["timestamp"] <= tick:
-            event = events[cursor]
-            if event["timestamp"] == tick:
-                kind = event["type"]
-                if (
-                    kind == "order_rejected"
-                    or (kind == "order_cancelled" and event["reason"] == "owner_cancel")
-                    or (kind == "order_accepted" and event["order"]["order_id"] not in support_ids)
-                ):
-                    break
-            cursor += 1
+        cursor = _execution_cursor(events, cursor, tick, support_ids)
         if plan["observation"]["experience_ledger_cursor"] != cursor:
             raise ValueError("decision cursor violates same-second observation priority")
 

@@ -159,6 +159,12 @@ def test_channel_and_visibility_audits(study, tmp_path, stage, count):
             p["source_diagnostics"]["clean"]["reachable_peers"] >= 1 for p in analysis["paired"]
         )
         assert len(analysis["source_comparisons"]["contrasts"]) == 3
+        assert len(analysis["source_comparisons"]["interactions"]) == 1
+        for pair in analysis["paired"]:
+            audit = pair["path_audit"]
+            assert audit["identical_non_sender_inputs"] > 0
+            assert not audit["review"] and not audit["first_difference"]
+            assert not audit["day_4"]["direct_in_either_peer_plan"]
         assert not analysis["source_comparisons"]["unmatched"]
         assert (
             len(

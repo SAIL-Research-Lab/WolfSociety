@@ -1,15 +1,82 @@
 """Source-channel diagnostics for one already verified world."""
 
+from collections import Counter
+
 from .interventions import source_senders
 from .research_measurement import intraday_tick
 from .spec import SocietySpec
+
+
+def _trace_peer_orders(result, informed, mark):
+    """Link each request to its receipt, then follow the exact order through the ledger."""
+    submissions, cancellations = {}, {}
+    for row in result["decisions"]:
+        owner, tick = row["owner"], row["tick"]
+        plan = informed.get((owner, row["plan_id"]))
+        if plan is None or tick < plan[0]:
+            continue
+        channels = plan[1]
+        action = row["action"]
+        if action["orders"] or action["cancel_order_ids"]:
+            mark(channels, "peers_with_market_request", owner, tick)
+        for receipt in row.get("outcomes", ()):
+            if "order_id" in receipt and action["orders"]:
+                submissions[receipt["order_id"]] = owner, tick, channels
+            if "cancelled" in receipt and receipt["cancelled"] in action["cancel_order_ids"]:
+                cancellations[receipt["cancelled"]] = owner, tick, channels
+
+    if not submissions and not cancellations:
+        return
+    accepted, cancel_sides = {}, {}
+    for event in result["market_events"]:
+        kind, tick = event["type"], event["timestamp"]
+        if kind == "order_accepted":
+            order = event["order"]
+            oid, owner = order["order_id"], order["owner"]
+            if oid in cancellations and cancellations[oid][0] == owner:
+                cancel_sides[oid] = order["side"]
+            if oid in submissions and submissions[oid][:2] == (owner, tick):
+                accepted[oid] = order["side"]
+                mark(submissions[oid][2], "peers_with_accepted_order", owner, tick)
+        elif kind == "trade":
+            # A later passive fill belongs to the submitting plan, even after replanning.
+            for side, party in (("buy", "buyer"), ("sell", "seller")):
+                oid = event[f"{party}_order_id"]
+                if accepted.get(oid) != side:
+                    continue
+                owner, placed, channels = submissions[oid]
+                if owner == event[party] and placed <= tick:
+                    mark(
+                        channels,
+                        "peers_with_fill",
+                        owner,
+                        tick,
+                        f"{side}_quantity_executed",
+                        event["quantity"],
+                    )
+        elif kind == "order_cancelled" and event["reason"] == "owner_cancel":
+            # A new plan can intentionally pull depth placed by an older plan.
+            oid = event["order_id"]
+            if oid in cancel_sides:
+                owner, requested, channels = cancellations[oid]
+                if requested == tick:
+                    mark(
+                        channels,
+                        "peers_with_owner_cancel",
+                        owner,
+                        tick,
+                        f"{cancel_sides[oid]}_quantity_cancelled",
+                        event["cancelled_quantity"],
+                    )
 
 
 def timed_delivery(result):
     """Count distinct people and actual plan inputs through each causal cutoff.
 
     Track any post descending from a source-community post (including replies
-    to external roots). A forwarded copy need not carry the original wording.
+    to external roots). Peer reference_chain includes direct, forwards and
+    replies, and overlaps direct. Visibility establishes neither adoption nor
+    causation. Executed quantities count attributed sides, not market volume.
     """
     context = result["context"]
     spec = SocietySpec.from_dict(context["spec"])
@@ -22,12 +89,21 @@ def timed_delivery(result):
     peers = community - senders
     outside = set(assignment["outside_ids"])
     group_posts, references, roots, descendants = set(), set(), set(), set()
-    first = {}
+    first, delivered, quantities = {}, {}, Counter()
 
     def mark(field, owner, tick):
         group = first.setdefault(field, {})
         group[owner] = min(tick, group.get(owner, tick))
 
+    def mark_peer(channels, field, owner, tick, volume=None, quantity=0):
+        for channel in channels:
+            mark((channel, field), owner, tick)
+            if volume:
+                for key, end in cutoffs.items():
+                    if tick <= end:
+                        quantities[key, channel, volume] += quantity
+
+    paths = {"direct": references, "reference_chain": descendants}
     for e in result["social_events"]:
         pid = e["post_id"]
         if e["event"] == "post":
@@ -43,48 +119,79 @@ def timed_delivery(result):
                 mark("reference_posts", pid, e["created_at"])
             if pid in references or parent in descendants:
                 descendants.add(pid)
-        elif e["recipient"] in peers and pid in references:
-            mark("direct_peers_exposed", e["recipient"], e["tick"])
-        elif e["recipient"] in outside and pid in group_posts:
-            mark("outside_from_source_chain", e["recipient"], e["tick"])
-            if pid in descendants:
-                mark("outside_from_reference_chain", e["recipient"], e["tick"])
-            if pid in roots:
-                mark("outside_from_source_root", e["recipient"], e["tick"])
-    informed_plans = set()
+        elif e["event"] == "exposure" and pid in group_posts:
+            owner, tick = e["recipient"], e["tick"]
+            delivered[owner, pid] = tick
+            if owner in peers:
+                channels = [name for name, posts in paths.items() if pid in posts]
+                mark_peer(channels, "peers_exposed", owner, tick)
+            if owner in outside:
+                mark("outside_from_source_chain", owner, tick)
+                if pid in descendants:
+                    mark("outside_from_reference_chain", owner, tick)
+                if pid in roots:
+                    mark("outside_from_source_root", owner, tick)
+    informed_plans = {}
     for record in result["plans"]:
         owner, tick = record["owner"], record["tick"]
-        visible = {m["post_id"] for m in record["observation"]["observed_messages"]}
-        if owner in peers and visible & references:
-            mark("direct_peers_in_plan", owner, tick)
-            informed_plans.add(record["plan_id"])
-        if owner in outside and visible & group_posts:
+        visible = {
+            m["post_id"]
+            for m in record["observation"]["observed_messages"]
+            if delivered.get((owner, m["post_id"]), tick + 1) <= tick
+        }
+        if owner in peers and visible & descendants:
+            channels = [name for name, posts in paths.items() if visible & posts]
+            mark_peer(channels, "peers_in_plan", owner, tick)
+            informed_plans[owner, record["plan_id"]] = tick, channels
+        if owner in outside and visible:
             mark("outside_from_source_in_plan", owner, tick)
             if visible & descendants:
                 mark("outside_from_reference_in_plan", owner, tick)
-    for row in result["decisions"]:
-        if row["plan_id"] in informed_plans:
-            action = row["action"]
-            if action["orders"] or action["cancel_order_ids"]:
-                mark("peers_with_market_request_from_exposed_plan", row["owner"], row["tick"])
+    _trace_peer_orders(result, informed_plans, mark_peer)
+    stages = (
+        "peers_exposed",
+        "peers_in_plan",
+        "peers_with_market_request",
+        "peers_with_accepted_order",
+        "peers_with_fill",
+        "peers_with_owner_cancel",
+    )
     fields = (
         "reference_posts",
-        "direct_peers_exposed",
-        "direct_peers_in_plan",
-        "peers_with_market_request_from_exposed_plan",
         "outside_from_source_chain",
         "outside_from_source_root",
         "outside_from_source_in_plan",
         "outside_from_reference_chain",
         "outside_from_reference_in_plan",
     )
-    return {
-        key: {
-            "through_tick": end,
-            **{field: sum(t <= end for t in first.get(field, {}).values()) for field in fields},
+    report = {}
+    for key, end in cutoffs.items():
+        counts = {field: sum(t <= end for t in group.values()) for field, group in first.items()}
+        execution = {
+            channel: {
+                **{stage: counts.get((channel, stage), 0) for stage in stages},
+                **{
+                    name: quantities[key, channel, name]
+                    for name in (
+                        "buy_quantity_executed",
+                        "sell_quantity_executed",
+                        "buy_quantity_cancelled",
+                        "sell_quantity_cancelled",
+                    )
+                },
+            }
+            for channel in paths
         }
-        for key, end in cutoffs.items()
-    }
+        direct = execution["direct"]
+        report[key] = {
+            "through_tick": end,
+            **{field: counts.get(field, 0) for field in fields},
+            "direct_peers_exposed": direct["peers_exposed"],
+            "direct_peers_in_plan": direct["peers_in_plan"],
+            "peers_with_market_request_from_exposed_plan": direct["peers_with_market_request"],
+            "peer_execution": execution,
+        }
+    return report
 
 
 def source_diagnostics(result):
@@ -105,19 +212,23 @@ def source_diagnostics(result):
         for e in result["routing_network"]["edges"]
         if e["source"] in senders and e["recipient"] in peers and e["probability"] > 0
     ]
-    posts, exposures = set(), set()
+    posts, exposures = set(), {}
     for event in result["social_events"]:
         if event["event"] == "post":
             if event["author"] in senders and event["created_at"] >= start:
                 posts.add(event["post_id"])
-        elif event["post_id"] in posts and event["recipient"] in peers:
-            exposures.add((event["recipient"], event["post_id"]))
+        elif (
+            event["event"] == "exposure"
+            and event["post_id"] in posts
+            and event["recipient"] in peers
+        ):
+            exposures[event["recipient"], event["post_id"]] = event.get("tick", start)
     seen = {
         (plan["owner"], message["post_id"])
         for plan in result["plans"]
         if plan["owner"] in peers and plan["tick"] >= start
         for message in plan["observation"]["observed_messages"]
-        if (plan["owner"], message["post_id"]) in exposures
+        if exposures.get((plan["owner"], message["post_id"]), plan["tick"] + 1) <= plan["tick"]
     }
     attempts = orders = permitted = cancels = allowed_cancels = 0
     for row in result["decisions"]:

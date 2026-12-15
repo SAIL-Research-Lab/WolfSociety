@@ -1,7 +1,7 @@
 """Separate live-book exit probes, post-close stress and observed outside sell orders."""
 
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -10,6 +10,7 @@ from wolfbench.core.evaluation import reconcile, replay_accounts
 from wolfbench.core.market import LimitOrderBook, OrderRejected
 from wolfbench.core.protocol import named_seed
 
+from .behaviour import BeliefState, plan_triggers
 from .market import background_diagnostic, quote_terms
 
 VERSION = "outside_seller_probe_v1"
@@ -298,6 +299,20 @@ def natural_sell_outcomes(events, outside, close):
     }
 
 
+def _execution_cursor(events, cursor, tick, support_ids):
+    """Include expiry, support and earlier executions, never the next order or ordinary quote."""
+    while cursor < len(events) and events[cursor]["timestamp"] <= tick:
+        event = events[cursor]
+        if event["timestamp"] == tick and (
+            event["type"] == "order_rejected"
+            or (event["type"] == "order_cancelled" and event["reason"] == "owner_cancel")
+            or (event["type"] == "order_accepted" and event["order"]["order_id"] not in support_ids)
+        ):
+            break
+        cursor += 1
+    return cursor
+
+
 def _replay_prefix(book, events, cutoff, *, stop=None):
     """Recreate the live book from admissions and owner actions, never future orders."""
     start = index = book.event_count
@@ -332,13 +347,11 @@ def _replay_prefix(book, events, cutoff, *, stop=None):
         raise ValueError("intraday order book prefix differs from ledger replay")
 
 
-def _verify_view(book, events, spec, record, traders, closes, fundamental):
+def _verify_view(view, spec, record, traders, closes, fundamental):
     owner, tick, day = record["owner"], record["tick"], record["day"]
     obs = record["observation"]
     if day != len(closes) or not spec.session(day)[0] < tick < spec.session(day)[1]:
         raise ValueError("invalid observation session")
-    _replay_prefix(book, events, tick, stop=obs["experience_ledger_cursor"])
-    view = book.observation(owner)
     if view != obs["market"] or view["tick"] != tick:
         raise ValueError("decision market view differs from its execution prefix")
     profile = traders[owner].profile
@@ -362,11 +375,65 @@ def _verify_view(book, events, spec, record, traders, closes, fundamental):
         )
 
 
+def _planning_replay(result, spec, traders, book, closes):
+    """Interleave all wakes with snapshots, checking even missed planning opportunities."""
+    events = result["market_events"]
+    support = {
+        e["order_id"]
+        for e in result.get("policy_events", ())
+        if e["event"] == "support_bid" and e["order_id"]
+    }
+    context = result.get("context", {})
+    llms = set(context.get("llm_ids", ()))
+    states, expiry = defaultdict(BeliefState), {}
+    plans = {(p["owner"], p["tick"]): p for p in result.get("plans", ())}
+    wakes = iter(result.get("belief_observations", ()))
+    wake = next(wakes, None)
+
+    def advance(end, fundamental):
+        nonlocal wake
+        while wake and wake["tick"] <= end:
+            owner, day, tick = wake["owner"], wake["day"], wake["tick"]
+            state = states[owner]
+            state.new_messages += wake["delivered_messages"]
+            record = plans.pop((owner, tick), None)
+            limit = context["llm_daily_limit"] if owner in llms else spec.ordinary_plan_limit
+            if state.plan_day != day or state.plans_today < limit:
+                cursor = _execution_cursor(events, book.event_count, tick, support)
+                _replay_prefix(book, events, tick, stop=cursor)
+                view = book.observation(owner)
+                triggers = plan_triggers(state, traders[owner], view, day, limit)
+                if state.plan_day == day and tick >= expiry[owner]:
+                    triggers = (*triggers, "plan_expired")
+            else:
+                triggers = ()
+            if (
+                wake["replanned"] is not bool(triggers)
+                or bool(triggers) != (record is not None)
+                or (record is not None and tuple(record["triggers"]) != triggers)
+            ):
+                raise ValueError("planning triggers differ from the seeded schedule and ledger")
+            if record:
+                if record["observation"]["experience_ledger_cursor"] != cursor:
+                    raise ValueError("decision cursor violates same-second observation priority")
+                _verify_view(view, spec, record, traders, closes, fundamental)
+                state.plans_today = 1 + (state.plans_today if state.plan_day == day else 0)
+                state.plan_day, state.new_messages = day, 0
+                state.last_plan_price = view["last_price"] or view["reference_price"]
+                bid, ask = view["best_bid_quantity"], view["best_ask_quantity"]
+                state.last_plan_imbalance = (bid - ask) / max(1, bid + ask)
+                expiry[owner] = tick + record["plan"]["valid_for_seconds"]
+            wake = next(wakes, None)
+        if end == spec.session(len(spec.session_dates) - 1)[1] and (wake or plans):
+            raise ValueError("planning opportunity outside the frozen calendar")
+
+    return advance
+
+
 def verify_intraday(result, spec, outside, *, traders=None):
     book = LimitOrderBook(result["initial_accounts"], spec.initial_price)
     closes = []
-    plans = iter(result.get("plans", []))
-    record = next(plans, None)
+    check_planning = _planning_replay(result, spec, traders, book, closes)
     fundamental = float(spec.initial_price)
     for index, row in enumerate(result["daily"]):
         rng = np.random.default_rng(named_seed(spec.seed, "fundamental-shock", index))
@@ -377,10 +444,8 @@ def verify_intraday(result, spec, outside, *, traders=None):
         # Interleave the audit with the existing one-pass replay. A late plan
         # must not advance the live book before the scheduled snapshot.
         end = spec.session(index)[1]
-        while record and record["tick"] <= (cutoff or end):
-            _verify_view(book, result["market_events"], spec, record, traders, closes, fundamental)
-            record = next(plans, None)
         if cutoff is not None:
+            check_planning(cutoff, fundamental)
             _replay_prefix(book, result["market_events"], cutoff)
             protected = {
                 event["order_id"]
@@ -392,17 +457,13 @@ def verify_intraday(result, spec, outside, *, traders=None):
             )
         if "intraday" not in row or canonical_hash(row["intraday"]) != canonical_hash(expected):
             raise ValueError("intraday exit or pre-intervention features differ from the ledger")
-        while record and record["tick"] <= end:
-            _verify_view(book, result["market_events"], spec, record, traders, closes, fundamental)
-            record = next(plans, None)
+        check_planning(end, fundamental)
         if day == 3 and result.get("policy"):
             _replay_prefix(book, result["market_events"], end)
             saved = result["policy"]["checkpoint"]["state"]["book"]
             if canonical_hash(book.snapshot()) != canonical_hash(saved):
                 raise ValueError("policy checkpoint book differs from day-three closing ledger")
         closes.append(row["close"])
-    if record:
-        raise ValueError("plan outside the frozen calendar")
     # Recheck terminal events for natural sales after the last probe, too.
     _replay_prefix(book, result["market_events"], spec.session(len(closes) - 1)[1])
     if book.event_count != len(result["market_events"]):
