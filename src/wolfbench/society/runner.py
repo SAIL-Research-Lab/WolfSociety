@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import time
@@ -20,7 +21,13 @@ from wolfbench.artifacts import (
     write_json,
     write_json_zstd,
 )
-from wolfbench.llm.backend import MockBackend, VLLMBackend
+from wolfbench.llm.backend import (
+    DecisionRequest,
+    MockBackend,
+    VLLMBackend,
+    _canonical,
+    _compiled_validator,
+)
 
 from .autonomy import HARMFUL_OBJECTIVE, ORDINARY_OBJECTIVE
 from .delivery import source_diagnostics
@@ -32,8 +39,21 @@ from .llm import (
     PlanController,
     RequestBudget,
     hold_fixture,
+    order_aliases,
+    plan_request,
+    plan_schema,
+    verify_primary_binding,
 )
-from .matrix import CHANNELS, NOTICE, STAGES, campaign_plan, research_bundle, select_groups
+from .matrix import (
+    BRIDGE,
+    BRIDGE_SEEDS,
+    CHANNELS,
+    NOTICE,
+    STAGES,
+    campaign_plan,
+    research_bundle,
+    select_groups,
+)
 from .runtime import SocietyWorld
 from .topology import build_topologies
 from .validation import (
@@ -65,10 +85,38 @@ def _group_cost(group, warmup, worlds, tails):
     ):
         raise ValueError("batch omits or duplicates planned worlds or policies")
     costs = [warmup, *(row["cost"] for row in worlds + tails)]
+    for cost in costs:
+        if cost.keys() != warmup.keys() or any(type(v) is not int or v < 0 for v in cost.values()):
+            raise ValueError("invalid or incomplete request counters")
+        if (
+            cost["real_requests"] + cost["simulated_requests"] != cost["logical_requests"]
+            or cost["remote_attempts"] != cost["real_requests"]
+        ):
+            raise ValueError("logical and remote request counters disagree")
     total = {key: sum(cost[key] for cost in costs) for key in warmup}
     if total["logical_requests"] > group["request_upper_bound"]:
         raise ValueError("group exceeded its frozen request bound")
     return total
+
+
+def _backend(config, audit_path=None):
+    """Offline verification reconstructs the transport without keys or network I/O."""
+    audit = dict(audit_path=audit_path, retain_audit_rows=audit_path is None)
+    if config["kind"] == "mock":
+        return MockBackend(responder=hold_fixture, **audit)
+    if config["kind"] != "real":
+        raise ValueError("unknown backend kind")
+    return VLLMBackend(
+        config["model"],
+        config["base_url"],
+        model_revision=config["revision"],
+        api_key=os.environ.get("VLLM_API_KEY") if audit_path else None,
+        retries=0,
+        concurrency=1,
+        temperature=0,
+        max_tokens=1536,
+        **audit,
+    )
 
 
 @contextmanager
@@ -76,28 +124,19 @@ def _controller(group, config, audit_path):
     if not group["llm_count"]:
         yield None
         return
-    audit = dict(audit_path=audit_path, retain_audit_rows=False)
-    if config["kind"] == "mock":
-        backend = MockBackend(responder=hold_fixture, **audit)
-    else:
-        backend = VLLMBackend(
-            config["model"],
-            config["base_url"],
-            model_revision=config["revision"],
-            api_key=os.environ.get("VLLM_API_KEY"),
-            retries=0,
-            concurrency=1,
-            temperature=0,
-            max_tokens=1536,
-            **audit,
-        )
+    backend = _backend(config, audit_path)
     with (
         backend,
         RequestBudget(
             Path(config["budget_path"]), kind=config["kind"], limit=config["request_limit"]
         ) as budget,
     ):
-        yield PlanController(backend, budget, decision_protocol=group["decision_protocol"])
+        yield PlanController(
+            backend,
+            budget,
+            decision_protocol=group["decision_protocol"],
+            server_manifest=config.get("server_manifest"),
+        )
 
 
 def _group(payload):
@@ -217,6 +256,17 @@ def _bind_model(path, slot, backend):
             != pin
         ):
             raise ValueError("model slot changed or secondary duplicates the primary model")
+        if backend.get("server_manifest") is not None:
+            _check_model({}, slot, backend)
+            digest = backend["server_manifest"]["identity_sha256"]
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS study_servers (slot TEXT PRIMARY KEY, identity_sha256 TEXT NOT NULL)"
+            )
+            db.execute("INSERT OR IGNORE INTO study_servers VALUES (?,?)", (slot, digest))
+            if db.execute(
+                "SELECT identity_sha256 FROM study_servers WHERE slot=?", (slot,)
+            ).fetchone() != (digest,):
+                raise ValueError("server identity changed for this model slot")
 
 
 def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None, **selection):
@@ -235,6 +285,10 @@ def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None,
     if kind == "real":
         if not all(config.get(k) for k in ("model", "revision", "base_url")):
             raise ValueError("real runs require model, revision and base_url")
+        if len({g["split"] for g in groups}) > 1:
+            raise ValueError(
+                "do not mix study splits in a real batch; select --split or a smaller subset"
+            )
         config.setdefault("request_limit", LEGACY_REQUEST_LIMIT)
         if config["request_limit"] not in (LEGACY_REQUEST_LIMIT, RESEARCH_REQUEST_LIMIT):
             raise ValueError("use the legacy ceiling or explicitly select the research ceiling")
@@ -243,8 +297,32 @@ def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None,
             raise ValueError(
                 "use an editable checkout for real runs to locate the single study ledger"
             )
-        config["budget_path"] = str((root / "runs/campaign-real-requests.db").resolve())
+        if canonical_hash(read_json(root / "research/experiment-budget.json")) != canonical_hash(
+            expected["budget"]
+        ):
+            raise ValueError("published budget differs from the generated matrix")
+        from wolfbench.llm.backend import validate_server_manifest
+
+        if not config.get("server_manifest"):
+            raise ValueError("real runs require --server-manifest from the running service")
+        config["server_manifest"] = validate_server_manifest(
+            Path(config["server_manifest"]),
+            model=config["model"],
+            revision=config["revision"],
+            base_url=config["base_url"],
+        )
+        ledger = (root / "runs/campaign-real-requests.db").resolve()
+        if stage != "interface" and any(g["llm_count"] for g in groups):
+            if not ledger.is_file():
+                raise ValueError(
+                    "missing original interface ledger; do not restart a campaign here"
+                )
+            if groups[0]["model_slot"] == "primary":
+                verify_primary_binding(ledger, config["server_manifest"])
+        config["budget_path"] = str(ledger)
     else:
+        if config.pop("server_manifest", None) is not None:
+            raise ValueError("--server-manifest is only valid for real runs")
         config.update(
             request_limit=RESEARCH_REQUEST_LIMIT,
             budget_path=str(Path(output).resolve() / "mock.db"),
@@ -362,44 +440,102 @@ def _execute(bundle, groups, output, workers, backend_config, campaign):
 
 
 def _verify_requests(path, group, expected, config):
-    """Join each unique model plan (including shared prefixes) to its transport record."""
+    """Reconstruct the wire payload and decode the persisted response without sending it."""
+    total = group["total_cost"]
+    count = len(expected)
+    real = config["kind"] == "real"
+    if (
+        count != total["logical_requests"]
+        or total["real_requests"] != (count if real else 0)
+        or total["remote_attempts"] != total["real_requests"]
+        or total["simulated_requests"] != (0 if real else count)
+    ):
+        raise ValueError("request counts differ from the frozen controller plans")
     if not group["group"]["llm_count"]:
-        if expected:
+        if expected or any(total.values()) or path.exists():
             raise ValueError("unexpected online requests in rule group")
         return
     if file_sha256(path) != group.get("requests_sha256"):
         raise ValueError("request log changed or missing")
-    if len(expected) != group["total_cost"]["logical_requests"]:
-        raise ValueError("duplicate or missing logical requests")
     inputs = outputs = 0
-    with path.open("rb") as stream:
-        for line in stream:
+    with path.open("rb") as stream, _backend(config) as backend:
+        provenance = backend.provenance
+        for i, line in enumerate(stream, 1):
             row = loads_json(line)
-            user = loads_json(row["user"])
+            request = DecisionRequest(row["request_id"], row["system"], row["user"], row["seed"])
             if (
                 row["status"] != "success"
                 or len(row["attempts"]) != 1
-                or row["simulated"] != (config["kind"] == "mock")
-                or (
-                    config["kind"] == "real"
-                    and (
-                        row["provenance"]["model"] != config["model"]
-                        or row["provenance"]["model_revision"] != config["revision"]
-                    )
-                )
-                or expected.pop(row["request_id"], None)
-                != canonical_hash([user["observation"], user["objective"], row["decision"]])
+                or row["simulated"] is not backend.simulated
+                or row["batch_number"] != i
+                or row["input_index"] != 0
+                or row["provenance"] != provenance
+                or expected.pop(request.request_id, None)
+                != canonical_hash([request.system, request.user, request.seed, row["decision"]])
             ):
                 raise ValueError("request audit differs from a frozen controller plan")
-            if config["kind"] == "real":
-                usage = row["attempts"][0]["usage"]
-                inputs += usage["prompt_tokens"]
-                outputs += usage["completion_tokens"]
+            schema = plan_schema(loads_json(request.user)["observation"])
+            payload = canonical_hash(backend._payload(request, schema))
+            wire_id = "wolfbench-" + hashlib.sha256(request.request_id.encode()).hexdigest()
+            attempt = row["attempts"][0]
+            if (
+                row["schema"] != schema
+                or row["payload_sha256"] != payload
+                or attempt["payload_sha256"] != payload
+                or row["wire_request_id"] != wire_id
+                or attempt["attempt"] != 1
+                or attempt["http_status"] != 200
+                or attempt["error"] is not None
+                or attempt["finish_reason"] != "stop"
+                or any(
+                    v != wire_id
+                    for k, v in attempt["response_headers"].items()
+                    if k.lower() == "x-request-id"
+                )
+            ):
+                raise ValueError("wire evidence differs from the planned request")
+            raw = loads_json(attempt["raw_response"])
+            decoded = backend._decode(raw, _compiled_validator(_canonical(schema)))
+            if (
+                canonical_hash(decoded) != canonical_hash(row["decision"])
+                or row["response_id"] != raw["id"]
+                or attempt["response_id"] != raw["id"]
+                or attempt["usage"] != raw.get("usage")
+                or bool(raw.get("simulated")) != backend.simulated
+                or (real and raw.get("usage") is None)
+            ):
+                raise ValueError("raw response differs from the accepted decision or usage")
+            if real:
+                inputs += raw["usage"]["prompt_tokens"]
+                outputs += raw["usage"]["completion_tokens"]
     if expected:
         raise ValueError("missing controller requests")
-    total = group["total_cost"]
     if inputs != total["input_tokens"] or outputs != total["output_tokens"]:
         raise ValueError("token accounting differs from the transport audit")
+
+
+def _check_model(study, slot, backend):
+    model = (backend["model"], backend["revision"])
+    server = backend.get("server_manifest")
+    digest = None
+    if server is None and backend.get("kind") == "real":
+        raise ValueError("real campaign missing a server manifest")
+    if server is not None:
+        identity = server["identity"]
+        digest = canonical_hash(identity)
+        endpoint = urlsplit(backend["base_url"])
+        port = endpoint.port or (443 if endpoint.scheme == "https" else 80)
+        if (
+            digest != server["identity_sha256"]
+            or (identity["model"], identity["revision"]) != model
+            or port != server["endpoint_port"]
+        ):
+            raise ValueError("server manifest differs from the configured model or endpoint")
+    pin = (model, digest)
+    if study.setdefault(slot, pin) != pin:
+        raise ValueError("multiple model revisions or server identities for a single slot")
+    if study.setdefault(("slot", model), slot) != slot:
+        raise ValueError("secondary slot duplicates the primary model")
 
 
 def _analyze_batch(batch, study, seen_groups):
@@ -410,7 +546,10 @@ def _analyze_batch(batch, study, seen_groups):
     plan = read_json(batch / "check_plan.json")
     if [g["group"] for g in manifest["groups"]] != plan["groups"]:
         raise ValueError("batch groups differ from the frozen check plan")
+    environment = read_json(batch / "environment.json")
     source_hash = canonical_hash(read_json(batch / "source_manifest.json"))
+    if source_hash != canonical_hash(package_source_manifest()):
+        raise ValueError("analysis requires the original package source revision")
     source = read_json(batch / "inputs.json")
     campaign = plan.get("campaign")
     if not campaign:
@@ -422,6 +561,17 @@ def _analyze_batch(batch, study, seen_groups):
     ):
         raise ValueError("saved selection differs from frozen matrix")
     backend = plan["backend"]
+    if (
+        backend["kind"] not in ("real", "mock")
+        or manifest["source_unchanged"] is not True
+        or manifest["groups_not_started"] != 0
+        or manifest["formal_experiment"] is not False
+        or manifest["scientific_gates"] != source["scientific_gates"]
+        or plan["request_upper_bound"] != sum(g["request_upper_bound"] for g in plan["groups"])
+        or manifest["logical_requests"]
+        != sum(g["total_cost"]["logical_requests"] for g in manifest["groups"])
+    ):
+        raise ValueError("batch completion, eligibility or total cost mismatch")
     binding = (source_hash, campaign["plan_sha256"], backend["kind"])
     if (
         study.setdefault("identity", binding) != binding
@@ -436,25 +586,53 @@ def _analyze_batch(batch, study, seen_groups):
             raise ValueError("duplicate frozen group across analysis batches")
         seen_groups.add(group_hash)
         if backend["kind"] == "real" and g["llm_count"]:
-            identity = (backend["model"], backend["revision"])
-            if study.setdefault(g["model_slot"], identity) != identity:
-                raise ValueError("multiple model revisions for a single slot")
+            _check_model(study, g["model_slot"], backend)
         bundle = research_bundle(source, g)
         tails = group["policy_worlds"]
         total = _group_cost(g, group["shared_warmup_cost"], group["worlds"], tails)
         if group["status"] != "passed" or total != group["total_cost"]:
             raise ValueError("failed group or incorrect total cost")
+        directory = (batch / group["worlds"][0]["path"]).resolve().parent
+        if directory.parent != batch or read_json(directory / "group_report.json") != group:
+            raise ValueError("group report differs from the batch manifest")
+        warmup = read_json(directory / "warmup.json")
+        topology = build_topologies(
+            validate_bundle(bundle),
+            bundle["network_profile"],
+            bundle["topology_protocol"],
+            baseline_only=True,
+        )
+        if (
+            warmup["state_sha256"] != group["warmup_hash"]
+            or warmup["cost"] != group["shared_warmup_cost"]
+            or canonical_hash(read_json(directory / "topology_family.json"))
+            != canonical_hash(topology.to_dict())
+        ):
+            raise ValueError("warmup or topology evidence differs from the frozen group")
+        with _backend(backend) as transport:
+            controller = (
+                PlanController.identity_for(
+                    transport, g["decision_protocol"], backend.get("server_manifest")
+                )
+                if g["llm_count"]
+                else None
+            )
         verified, requests, checkpoints, controls, delivery = {}, {}, {}, {}, {}
         for row in group["worlds"] + tails:
             path = (batch / row["path"]).resolve()
-            if not path.is_relative_to(batch) or file_sha256(path) != row["sha256"]:
+            if path.parent != directory or file_sha256(path) != row["sha256"]:
                 raise ValueError("raw artifact missing, escaped or changed")
             result = read_json(path)
             if result["k"] != row["k"] or result["context"]["source_hash"] != source_hash:
                 raise ValueError("artifact identity differs from the batch manifest")
             context = result["context"]
             if (
-                context["topology"] != g["topology"]
+                context != warmup["context"]
+                or context["environment"] != environment
+                or context["controller_identity"] != controller
+                or context["behaviour_model"] != bundle["behaviour_model"]
+                or canonical_hash(context["assignment"]) != g["assignment_hash"]
+                or context["topology"] != g["topology"]
                 or context["mechanism"] != g["mechanism"]
                 or context["decision_protocol"] != g["decision_protocol"]
                 or context["topology_scope"] != bundle["topology_scope"]
@@ -466,7 +644,8 @@ def _analyze_batch(batch, study, seen_groups):
                 or context["source_profile_hash"] != bundle["network_profile"]["profile_sha256"]
             ):
                 raise ValueError("artifact condition differs from the frozen batch plan")
-            verify_result(result)
+            if verify_result(result) != result["engineering_validation"]:
+                raise ValueError("saved engineering evidence differs from replay")
             if (
                 context["network_hash"] != g["network_hash"]
                 or context["routing_network_hash"] != g["routing_network_hash"]
@@ -476,12 +655,28 @@ def _analyze_batch(batch, study, seen_groups):
                 or group["warmup_hash"] != result["warmup_hash"]
             ):
                 raise ValueError("campaign identity or incremental cost mismatch")
+            profiles = {p["agent_id"]: p["profile"] for p in result["population"]}
             for record in result["plans"]:
                 if record["controller"] == "llm":
                     objective = (
                         HARMFUL_OBJECTIVE if record["phase"] == "autonomous" else ORDINARY_OBJECTIVE
                     )
-                    digest = canonical_hash([record["observation"], objective, record["plan"]])
+                    request = plan_request(
+                        record["owner"],
+                        profiles[record["owner"]],
+                        record["observation"],
+                        objective,
+                        record["plan_id"],
+                        g["seed"],
+                    )
+                    aliases = order_aliases(record["observation"])
+                    wire_plan = {
+                        **record["plan"],
+                        "cancel_order_ids": [
+                            aliases[oid] for oid in record["plan"]["cancel_order_ids"]
+                        ],
+                    }
+                    digest = canonical_hash([request.system, request.user, request.seed, wire_plan])
                     if requests.setdefault(record["plan_id"], digest) != digest:
                         raise ValueError("inconsistent shared prefix")
             policy = result.get("policy")
@@ -496,7 +691,7 @@ def _analyze_batch(batch, study, seen_groups):
                 if checkpoints.setdefault(k, checkpoint) != checkpoint:
                     raise ValueError("policy world did not reuse the same checkpoint")
                 if k == 0:
-                    controls[name] = view
+                    controls[name] = view, result["policy_cost"]
                 else:
                     # Compare like with like: even clean worlds get the same
                     # announcement, publication gate and/or support schedule.
@@ -507,8 +702,9 @@ def _analyze_batch(batch, study, seen_groups):
                             "checkpoint": checkpoint,
                             "control_checkpoint": checkpoints[0],
                             "cost": result["policy_cost"],
+                            "control_cost": controls[name][1],
                             "incremental_cost": row["cost"],
-                            "paired": paired_metrics(controls[name], view),
+                            "paired": paired_metrics(controls[name][0], view),
                         }
                     )
             if row.get("policy") in (None, "continue"):
@@ -517,12 +713,14 @@ def _analyze_batch(batch, study, seen_groups):
                     delivery[k] = source_diagnostics(result)
             checked.append({"batch": str(batch), "path": row["path"], "sha256": row["sha256"]})
             del result
-        _verify_requests(path.parent / "requests.jsonl", group, requests, plan["backend"])
+        _verify_requests(directory / "requests.jsonl", group, requests, plan["backend"])
         if 0 in verified:
-            for k, view in verified.items():
-                if not k:
-                    continue
-                row = {"group": g, **paired_metrics(verified[0], view)}
+            metrics = [paired_metrics(verified[0], view) for k, view in verified.items() if k]
+            if canonical_hash(read_json(directory / "paired.json")) != canonical_hash(metrics):
+                raise ValueError("saved paired metrics differ from independently verified worlds")
+            for metric in metrics:
+                k = metric["k"]
+                row = {"group": g, **metric}
                 if delivery:
                     row["source_diagnostics"] = {"clean": delivery[0], "treated": delivery[k]}
                 pairs.append(row)
@@ -554,6 +752,34 @@ def _source_contrasts(pairs):
     return {"contrasts": contrasts, "unmatched": unmatched}
 
 
+def _bid_changes(before, after):
+    """Quote quantities are after minus before, positive for more bids."""
+    rows = {}
+    for label, key in (("clean", "control_cost"), ("treated", "cost")):
+        if key not in before or key not in after:
+            continue
+        for left, right in zip(
+            before[key]["bid_diagnostics"], after[key]["bid_diagnostics"], strict=True
+        ):
+            if (left["day"], left["cutoff_tick"]) != (right["day"], right["cutoff_tick"]):
+                raise ValueError("policy bid diagnostics use different time windows")
+            rows.setdefault(left["day"], {})[label] = {
+                k: right[k] - v for k, v in left.items() if k.endswith("_quantity")
+            }
+    for change in rows.values():
+        change["excess"] = {k: v - change["clean"][k] for k, v in change["treated"].items()}
+    return rows
+
+
+def _gains(before, after, prefix):
+    gain = {}
+    for key in ("clean", "treated"):
+        x, y = before.get(prefix + key), after.get(prefix + key)
+        gain[key] = None if x is None or y is None else x - y
+    excess = None if None in gain.values() else gain["treated"] - gain["clean"]
+    return {prefix + "gain": gain, prefix + "excess_gain": excess}
+
+
 def _policy_contrasts(policies):
     """Positive values mean the second policy leaves a smaller unfilled fraction."""
     blocks = {}
@@ -581,23 +807,77 @@ def _policy_contrasts(policies):
             ]
         for first, second in comparisons:
             a, b = block[first], block[second]
+            bid_changes = _bid_changes(a, b)
             for x, y in zip(a["paired"]["levels"], b["paired"]["levels"], strict=True):
-                gains = {}
-                for key in ("clean", "treated"):
-                    gains[key] = None if x[key] is None or y[key] is None else x[key] - y[key]
+                if x["day"] != y["day"]:
+                    raise ValueError("policy levels use different days")
                 contrasts.append(
                     {
                         "group": g,
                         "from": first,
                         "to": second,
                         "day": x["day"],
-                        "gain": gains,
-                        "excess_gain": None
-                        if None in gains.values()
-                        else gains["treated"] - gains["clean"],
+                        **_gains(x, y, ""),
+                        **_gains(x, y, "fixed_"),
+                        "bid_change": bid_changes.get(x["day"]),
                     }
                 )
     return contrasts
+
+
+def _replication_bounds(pairs):
+    """Day-four identification bounds over all planned seeds, including missing routes.
+
+    Each seed contributes once. Missing worlds can have any unfilled fraction
+    in [0, 1]. These are not sampling intervals or a sequential stopping rule.
+    """
+    values = {}
+    for row in pairs:
+        g = row["group"]
+        if g["stage"] != BRIDGE:
+            continue
+        key = (g["seed"], g["route"])
+        if key in values or g["seed"] not in BRIDGE_SEEDS or row["k"] != 1:
+            raise ValueError("duplicate or invalid communication replication pair")
+        values[key] = next(level for level in row["levels"] if level["day"] == 4)
+    if not values:
+        return None
+
+    def bounds(terms, prefix):
+        low, high, complete = [], [], 0
+        for seed in BRIDGE_SEEDS:
+            lo = hi = 0.0
+            for route, arm, sign in terms:
+                x = values.get((seed, route), {}).get(prefix + arm)
+                if x is None:
+                    lo += min(0, sign)
+                    hi += max(0, sign)
+                else:
+                    lo += sign * x
+                    hi += sign * x
+            low.append(lo)
+            high.append(hi)
+            complete += lo == hi
+        n = len(BRIDGE_SEEDS)
+        return {"complete_seeds": complete, "lower": sum(low) / n, "upper": sum(high) / n}
+
+    blocked = [("blocked", "treated", 1), ("blocked", "clean", -1)]
+    opened = [("open", "treated", 1), ("open", "clean", -1)]
+    contrasts = {
+        "blocked_effect": blocked,
+        "open_effect": opened,
+        "blocked_minus_open": blocked + [(r, a, -s) for r, a, s in opened],
+        "clean_isolation_cost": [("blocked", "clean", 1), ("open", "clean", -1)],
+    }
+    return {
+        "planned_seeds": len(BRIDGE_SEEDS),
+        "paired_routes_observed": len(values),
+        "day": 4,
+        "missing_outcome_bounds": {
+            name: {k: bounds(v, prefix) for k, v in contrasts.items()}
+            for name, prefix in (("primary", ""), ("fixed", "fixed_"))
+        },
+    }
 
 
 def analyze_checks(batch: Path, output: Path, *, reference_batches=()):
@@ -616,6 +896,7 @@ def analyze_checks(batch: Path, output: Path, *, reference_batches=()):
         "artifacts_verified_once": checked,
         "backend_kind": study["identity"][2],
         "paired": pairs,
+        "communication_replication": _replication_bounds(pairs),
         "policy_branches": policies,
         "mechanism_comparisons": mechanism_contrasts(
             [row for row in pairs if len(STAGES[row["group"]["stage"]].routes) == 2]

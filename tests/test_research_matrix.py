@@ -38,7 +38,7 @@ def test_frozen_jobs_and_rosters(study):
     assert sum(len(g["k_grid"]) for g in main) == 352
     assert sum(bool(g["policy_doses"]) for g in main) == 48
     assert sum(g["tail_request_upper_bound"] for g in main) == 130560
-    assert len(plan["groups"]) == len({canonical_hash(g) for g in plan["groups"]}) == 385
+    assert len(plan["groups"]) == len({canonical_hash(g) for g in plan["groups"]}) == 465
     assert any(g["isolated_senders_before"] for g in main)
     assert all(g["isolated_senders_before"] == g["isolated_senders_after"] for g in main)
     channels = select_groups(plan, CHANNELS, retail=20, seed=6340, capacity=1)

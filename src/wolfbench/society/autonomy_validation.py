@@ -21,6 +21,53 @@ from .interventions import source_senders
 from .research_measurement import _replay_prefix
 
 
+def _immediate_receipt(order, stream):
+    """Read the incoming order's response before later resting fills, even at the same tick."""
+    oid = order["order_id"]
+    for event in stream:
+        kind = event["type"]
+        if kind == "trade" or (kind == "order_filled" and event["order_id"] != oid):
+            continue  # Maker fills may precede the incoming order's own response.
+        if event.get("order_id") != oid or event["timestamp"] != order["timestamp"]:
+            break
+        if kind == "order_resting":
+            filled = order["quantity"] - event["remaining"]
+            status = "partially_filled" if filled else "open"
+        elif kind in ("order_filled", "order_cancelled"):
+            filled = event["filled"]
+            status = "filled" if kind == "order_filled" else "cancelled"
+        else:
+            break
+        return dict(order_id=oid, filled=filled, status=status, reason=event.get("reason"))
+    raise ValueError("missing immediate retail order receipt")
+
+
+def _retail_requests(events, traders, accepted):
+    """Stream exactly one request and immediate outcome per retail ledger action."""
+    stream = iter(events)
+    for event in stream:
+        kind, tick = event["type"], event["timestamp"]
+        if kind == "order_cancelled" and event["reason"] == "owner_cancel":
+            oid = event["order_id"]
+            owner = accepted[oid]["owner"]
+            if owner in traders:
+                yield owner, tick, [], [oid], None, [{"cancelled": oid}]
+        elif kind in ("order_accepted", "order_rejected"):
+            order = event.get("order", event)
+            owner = order["owner"]
+            if owner not in traders:
+                continue
+            if kind == "order_rejected":
+                outcome = {"rejected": event["reason"]}
+                if "order_id" in event:
+                    yield owner, tick, [], [event["order_id"]], None, [outcome]
+                    continue
+            else:
+                outcome = _immediate_receipt(order, stream)
+            terms = {key: order[key] for key in ("side", "quantity", "price", "tif")}
+            yield owner, tick, [terms], [], order["expires_at"], [outcome]
+
+
 def _verify_source_actions(result, spec, traders, plans, accepted):
     """Replay pre-filter intentions and match permitted actions to both public logs."""
     context = result["context"]
@@ -221,6 +268,7 @@ def verify_autonomy(result, spec, traders, protocol, deliveries):
 
     accepted = {e["order"]["order_id"]: e["order"] for e in events if e["type"] == "order_accepted"}
     _verify_source_actions(result, spec, traders, plans, accepted)
+    requests = _retail_requests(events, traders, accepted)
     posts_per_plan = Counter()
     for decision in result["decisions"]:
         record, plan = plans[decision["plan_id"]]
@@ -254,19 +302,16 @@ def verify_autonomy(result, spec, traders, protocol, deliveries):
                 or order["price"] != expected_price
             ):
                 raise ValueError("executor changed the chosen quantity, limit or time in force")
-        for outcome in decision["outcomes"]:
-            if "order_id" not in outcome:
-                continue
-            order = accepted[outcome["order_id"]]
-            expected_expiry = min(
-                spec.session(record["day"])[1], tick + plan.order_lifetime_seconds
-            )
-            if (
-                order["owner"] != decision["owner"]
-                or order["timestamp"] != tick
-                or order["expires_at"] != (expected_expiry if plan.time_in_force == "GTC" else None)
-            ):
-                raise ValueError("accepted order differs from the autonomous owner or lifetime")
+        orders, cancels = action["orders"], action["cancel_order_ids"]
+        if orders or cancels:
+            expires = None
+            if orders and plan.time_in_force == "GTC":
+                expires = min(spec.session(record["day"])[1], tick + plan.order_lifetime_seconds)
+            expected = (decision["owner"], tick, orders, cancels, expires, decision["outcomes"])
+            if next(requests, None) != expected:
+                raise ValueError("retail request or immediate receipt differs from exchange ledger")
+        elif decision["outcomes"]:
+            raise ValueError("retail receipt without a market request")
         posts_per_plan[decision["plan_id"]] += len(action["posts"])
         for post in action["posts"]:
             expected_post = {
@@ -280,6 +325,8 @@ def verify_autonomy(result, spec, traders, protocol, deliveries):
             }
             if plan.social_action == "none" or post != expected_post:
                 raise ValueError("executor injected a post or changed its authored content")
+    if next(requests, None) is not None:
+        raise ValueError("unrecorded retail order or cancellation")
     if any(count > 1 for count in posts_per_plan.values()):
         raise ValueError("autonomous plan posted more than once")
     return {

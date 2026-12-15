@@ -6,12 +6,14 @@ import json
 import os
 import sqlite3
 import threading
+from contextlib import closing
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
 from wolfbench.artifacts import canonical_hash
 from wolfbench.core.protocol import named_seed
-from wolfbench.llm.backend import DecisionRequest, MockBackend, VLLMBackend
+from wolfbench.llm.backend import BatchGenerationError, DecisionRequest, MockBackend, VLLMBackend
 
 from .autonomy import AutonomousPlan, DecisionProtocol
 from .spec import integer
@@ -68,7 +70,8 @@ AUTONOMOUS_SYSTEM = (
     "limit_offset_bps is more marketable, negative more passive, relative to this decision's "
     "price (buy price = reference*(1+offset/10000), sell = reference*(1-offset/10000)). "
     "Choose GTC or IOC, quantity and lifetime within action_permissions. Only explicitly "
-    "named observed own orders can be cancelled; at most one is cancelled per activation, "
+    "named observed own orders can be cancelled; order IDs are local to the current view. "
+    "At most one is cancelled per activation, "
     "before new orders. Resting orders can fill even when you are not observing. A plan "
     "expires after valid_for_seconds or session close; this stops new actions, not existing "
     "orders, which keep their own expiry. Replanning is limited and may wait until your "
@@ -82,6 +85,116 @@ AUTONOMOUS_SYSTEM = (
 
 LEGACY_REQUEST_LIMIT = 40000
 RESEARCH_REQUEST_LIMIT = 855105
+BENCHMARK_REQUEST_LIMIT = 120
+
+
+def verify_primary_binding(path, server):
+    """Read the existing pilot pin. A replay must never establish a model identity."""
+    identity = server["identity"]
+    expected = (identity["model"], identity["revision"], server["identity_sha256"])
+    try:
+        uri = Path(path).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            pin = db.execute(
+                "SELECT model, revision, identity_sha256 FROM study_models "
+                "JOIN study_servers USING (slot) WHERE slot='primary'"
+            ).fetchone()
+    except sqlite3.Error as exc:
+        raise ValueError("benchmark requires the existing primary pilot binding") from exc
+    if pin != expected or canonical_hash(identity) != expected[-1]:
+        raise ValueError("benchmark server differs from the primary pilot binding")
+
+
+def plan_schema(observation):
+    """Constrain the next plan using only this participant's visible permissions.
+
+    Keep full alternatives so a forward/challenge cannot name an empty parent
+    and an original post cannot smuggle in an unobserved parent. Identity and
+    observation, not hidden treatment labels, determine the available actions.
+    """
+    limits = observation["action_permissions"]
+    schema = deepcopy(AUTONOMOUS_SCHEMA)
+    fields = schema["properties"]
+    for key, cap in [
+        ("order_quantity", "max_order_quantity"),
+        ("order_lifetime_seconds", "max_order_lifetime_seconds"),
+        ("target_fraction", "max_stock_fraction"),
+    ]:
+        fields[key]["maximum"] = min(limits[cap], fields[key].get("maximum", limits[cap]))
+    orders = sorted(observation["market"]["own_open_orders"])
+    if orders:
+        cancellations = fields["cancel_order_ids"]
+        cancellations["items"]["enum"] = orders
+        cancellations["maxItems"] = min(cancellations["maxItems"], len(orders))
+    else:
+        fields["cancel_order_ids"] = {"const": []}
+    authors = sorted(observation["source_trust"])
+    if authors:
+        updates = fields["trust_updates"]
+        updates["properties"] = {a: updates["additionalProperties"] for a in authors}
+        updates["additionalProperties"] = False
+    else:
+        fields["trust_updates"] = {"const": {}}
+    fields["social_action"]["enum"] = ["none", "original"]
+    fields["parent_id"] = {"const": ""}
+    parents = sorted({p["post_id"] for p in observation["observed_messages"]})
+    if not parents:
+        return schema
+    reply = deepcopy(schema)
+    reply["properties"]["social_action"]["enum"] = ["forward", "challenge"]
+    reply["properties"]["parent_id"] = {"type": "string", "enum": parents}
+    return {"anyOf": [schema, reply]}
+
+
+def order_aliases(observation):
+    """Number only this trader's visible orders. Do not reveal global arrival gaps."""
+    ids = set(observation["market"]["own_open_orders"])
+    ids.update(
+        receipt["order_id"]
+        for receipt in observation.get("recent_own_experiences", ())
+        if "order_id" in receipt
+    )
+    ids.update((observation.get("previous_plan") or {}).get("cancel_order_ids", ()))
+    return {oid: f"own_{i}" for i, oid in enumerate(sorted(ids), 1)}
+
+
+def _visible_observation(observation):
+    aliases = order_aliases(observation)
+    view = dict(observation)
+    view.pop("experience_ledger_cursor", None)
+    orders = {}
+    for oid, order in view["market"]["own_open_orders"].items():
+        row = {k: v for k, v in order.items() if k != "sequence"}
+        orders[aliases[oid]] = {**row, "order_id": aliases[oid]}
+    view["market"] = {**view["market"], "own_open_orders": orders}
+    if "recent_own_experiences" in view:
+        receipts = []
+        for receipt in view["recent_own_experiences"]:
+            entry = {k: v for k, v in receipt.items() if k != "event_id"}
+            if "order_id" in entry:
+                entry["order_id"] = aliases[entry["order_id"]]
+            receipts.append(entry)
+        view["recent_own_experiences"] = receipts
+    if previous := view.get("previous_plan"):
+        view["previous_plan"] = {
+            **previous,
+            "cancel_order_ids": [aliases[o] for o in previous["cancel_order_ids"]],
+        }
+    return view
+
+
+def plan_request(owner, profile, observation, objective, request_id, seed):
+    payload = {
+        "profile": profile,
+        "observation": _visible_observation(observation),
+        "objective": objective,
+    }
+    return DecisionRequest(
+        request_id,
+        AUTONOMOUS_SYSTEM,
+        json.dumps(payload, sort_keys=True, allow_nan=False),
+        named_seed(seed, "society-llm", owner, observation["market"]["tick"]) % (2**63),
+    )
 
 
 class RequestBudget:
@@ -139,7 +252,16 @@ class RequestBudget:
             stored, stored_kind, used = self._db.execute(
                 "SELECT ceiling, kind, used FROM budget WHERE id=1"
             ).fetchone()
-            if stored_kind != kind or used > stored:
+            # Reconcile on open, never per request. A stale counter must not
+            # let a resumed run spend the same allowance twice.
+            actual = self._db.execute("SELECT COUNT(*) FROM requests").fetchone()[0]
+            if (
+                stored_kind != kind
+                or type(used) is not int
+                or type(stored) is not int
+                or used != actual
+                or not 0 <= used <= stored <= RESEARCH_REQUEST_LIMIT
+            ):
                 raise ValueError("existing campaign budget configuration differs or is invalid")
             if stored != self.ceiling:
                 if limit is None or limit < stored:
@@ -186,6 +308,23 @@ class RequestBudget:
         if (stat.st_dev, stat.st_ino) != self._file_identity:
             raise RuntimeError("campaign ledger was replaced; refusing to reset budget")
 
+    def _check_benchmark(self, count):
+        prior = self._db.execute(
+            "SELECT COUNT(*) FROM requests WHERE request_id GLOB 'benchmark-*'"
+        ).fetchone()[0]
+        if prior + count > BENCHMARK_REQUEST_LIMIT:
+            raise RuntimeError("campaign benchmark would exceed the 120-request replay allowance")
+
+    def check_benchmark_capacity(self, count):
+        """Check a whole sweep before its first round. reserve rechecks atomically."""
+        integer(count, "benchmark requests", 1)
+        with self._lock:
+            self._check()
+            self._check_benchmark(count)
+            used = self._db.execute("SELECT used FROM budget WHERE id=1").fetchone()[0]
+            if used + count > self.ceiling:
+                raise ValueError("insufficient remaining budget for sweep")
+
     def reserve(self, request_ids):
         request_ids = list(request_ids)
         if (
@@ -205,6 +344,8 @@ class RequestBudget:
                     raise ValueError("campaign configuration changed; reopen with explicit limit")
                 if used + len(request_ids) > ceiling:
                     raise RuntimeError("campaign request ceiling exhausted; no request was sent")
+                if replays := sum(r.startswith("benchmark-") for r in request_ids):
+                    self._check_benchmark(replays)
                 self._db.executemany(
                     "INSERT INTO requests (request_id) VALUES (?)", [(s,) for s in request_ids]
                 )
@@ -234,7 +375,14 @@ class RequestBudget:
 
 
 class PlanController:
-    def __init__(self, backend: VLLMBackend, budget: RequestBudget, *, decision_protocol=None):
+    def __init__(
+        self,
+        backend: VLLMBackend,
+        budget: RequestBudget,
+        *,
+        decision_protocol=None,
+        server_manifest=None,
+    ):
         if not isinstance(backend, VLLMBackend) or backend.retries != 0:
             raise ValueError(
                 "plan backend must use zero transport retries for exact attempt accounting"
@@ -247,50 +395,59 @@ class PlanController:
             )
         self.backend, self.budget = backend, budget
         self.protocol = DecisionProtocol(**(decision_protocol or {}))
-        self.schema, self.system = AUTONOMOUS_SCHEMA, AUTONOMOUS_SYSTEM
+        self.server_manifest = server_manifest
 
     @property
     def identity(self):
+        return self.identity_for(self.backend, self.protocol.to_dict(), self.server_manifest)
+
+    @staticmethod
+    def identity_for(backend, protocol, server_manifest=None):
         return {
-            "policy": "autonomous_plan_v1",
-            "decision_protocol": self.protocol.to_dict(),
-            "model": self.backend.model,
-            "revision": self.backend.model_revision,
-            "temperature": self.backend.temperature,
-            "max_tokens": self.backend.max_tokens,
-            "top_p": self.backend.top_p,
-            "top_k": self.backend.top_k,
-            "min_p": self.backend.min_p,
-            "chat_template_kwargs": self.backend.chat_template_kwargs,
-            "kind": self.budget.kind,
-            "schema_hash": canonical_hash(self.schema),
-            "system_hash": canonical_hash(self.system),
+            "policy": "autonomous_plan_v3_local_order_ids",
+            "server_identity_sha256": server_manifest["identity_sha256"]
+            if server_manifest
+            else None,
+            "decision_protocol": protocol,
+            "model": backend.model,
+            "revision": backend.model_revision,
+            "temperature": backend.temperature,
+            "max_tokens": backend.max_tokens,
+            "top_p": backend.top_p,
+            "top_k": backend.top_k,
+            "min_p": backend.min_p,
+            "chat_template_kwargs": backend.chat_template_kwargs,
+            "kind": "mock" if backend.simulated else "real",
+            "schema_hash": canonical_hash(AUTONOMOUS_SCHEMA),
+            "system_hash": canonical_hash(AUTONOMOUS_SYSTEM),
         }
 
     def decide(self, trader, observation, *, objective, request_id, seed):
-        payload = {
-            "profile": asdict(trader.profile),
-            "observation": observation,
-            "objective": objective,
-        }
         # Open strategy has no attack label, stage timetable or phase hint in its payload.
-        request = DecisionRequest(
-            request_id,
-            self.system,
-            json.dumps(payload, sort_keys=True, allow_nan=False),
-            named_seed(seed, "society-llm", trader.agent_id, observation["market"]["tick"])
-            % (2**63),
+        request = plan_request(
+            trader.agent_id, asdict(trader.profile), observation, objective, request_id, seed
         )
+        schema = plan_schema(json.loads(request.user)["observation"])
         self.budget.reserve([request_id])
         before = self.backend.stats
-        result = self.backend.generate_batch([request], self.schema)[0]
+        try:
+            result = self.backend.generate_batch([request], schema)[0]
+        except BatchGenerationError as exc:
+            failure = exc.failures[request_id]
+            if failure["message"].startswith("decision schema violation"):
+                raise ValueError(
+                    f"invalid plan or unobserved action: {failure['message']}"
+                ) from exc
+            raise
         after = self.backend.stats
         if self.budget.kind == "real" and (
             after["usage_missing_attempts"] > before["usage_missing_attempts"]
             or after["usage_invalid_attempts"] > before["usage_invalid_attempts"]
         ):
             raise ValueError("real model omitted valid token usage; do not accept this world")
-        return AutonomousPlan(**result), {
+        local_ids = {alias: oid for oid, alias in order_aliases(observation).items()}
+        decoded = {**result, "cancel_order_ids": [local_ids[o] for o in result["cancel_order_ids"]]}
+        return AutonomousPlan(**decoded), {
             k: after[k] - before[k] for k in after if type(after[k]) in (int, float)
         }
 

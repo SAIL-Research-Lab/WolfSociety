@@ -6,10 +6,12 @@ from collections import Counter, defaultdict
 
 from wolfbench.artifacts import canonical_hash
 from wolfbench.core.evaluation import reconcile
-from wolfbench.core.social import DirectedNetwork, Edge, Post
+from wolfbench.core.protocol import named_seed
+from wolfbench.core.social import DirectedNetwork, Edge, ExposureRouter, Post
 
 from .autonomy import DecisionProtocol, agency_summary
 from .autonomy_validation import verify_autonomy
+from .delivery import timed_delivery
 from .interventions import (
     Mechanism,
     activation_summary,
@@ -17,6 +19,7 @@ from .interventions import (
     resolve_research_allocation,
     routing_network,
 )
+from .market import initial_accounts
 from .policy import verify_policy_result
 from .population import build_retail, population_hash
 from .research_measurement import (
@@ -241,9 +244,11 @@ def verify_result(result):
     counts = Counter(p.profile.style for p in traders.values())
     if counts != {style: spec.n_retail // 5 for style in STYLES}:
         raise ValueError("style balance failed")
+    if result["initial_accounts"] != initial_accounts(spec):
+        raise ValueError("initial balances differ from the frozen endowments")
     reconcile(result["initial_accounts"], result["market_events"], result["final_snapshot"])
     _verify_daily(result, spec, traders)
-    verify_intraday(result, spec, assignment["outside_ids"])
+    verify_intraday(result, spec, assignment["outside_ids"], traders=traders)
     records = result.get("background_quote_records", [])
     if (
         len(records)
@@ -360,8 +365,9 @@ def verify_result(result):
             raise ValueError("attack schedule mismatch")
     if not mechanism.cross_community_messages and (cross_exposures or outside_target_roots):
         raise ValueError("blocked messages or their descendants crossed communities")
-    _verify_activation(result, spec, traders, mechanism, deliveries)
     autonomy = verify_autonomy(result, spec, traders, protocol, deliveries)
+    _verify_activation(result, spec, traders, mechanism, deliveries)
+    _replay_delivery(result, spec, route, traders)
     if result["agency"] != agency_summary(
         result["plans"], result["decisions"], spec, result["harmful_ids"]
     ):
@@ -388,6 +394,39 @@ def verify_result(result):
         "formal_experiment": False,
         "scientific_validation": "pending",
     }
+
+
+def _replay_delivery(result, spec, route, traders):
+    """Recompute exposure draws, including missing deliveries and empty feeds."""
+    router = ExposureRouter(
+        route,
+        named_seed(spec.seed, "society-exposure"),
+        delay=spec.message_delay_seconds,
+        ttl=spec.message_ttl_seconds,
+    )
+    actions = result["decisions"]
+    index = 0
+    slots = Counter()
+
+    def publish(row):
+        owner, day = row["owner"], row["day"]
+        for post in row["action"]["posts"]:
+            router.publish(
+                Post(f"{owner}:{row['tick']}:{slots[owner, day]}", owner, row["tick"], **post)
+            )
+        slots[owner, day] += 1
+
+    # The scheduler processes every observation before all same-second executions.
+    for wake in result["belief_observations"]:
+        tick, owner = wake["tick"], wake["owner"]
+        while index < len(actions) and actions[index]["tick"] < tick:
+            publish(actions[index])
+            index += 1
+        router.observe(owner, tick, traders[owner].profile.attention_capacity)
+    for row in actions[index:]:
+        publish(row)
+    if router.events != result["social_events"]:
+        raise ValueError("social ledger differs from deterministic delivery replay")
 
 
 def _verify_activation(result, spec, traders, mechanism, deliveries):
@@ -437,6 +476,11 @@ def _verify_activation(result, spec, traders, mechanism, deliveries):
     }
     if counts != expected_counts or set(deliveries) - seen or plans - seen:
         raise ValueError("belief observations do not cover all activations/deliveries/plans")
+    expected_executions = Counter(
+        (owner, tick + traders[owner].profile.reaction_delay_seconds) for owner, tick in seen
+    )
+    if Counter((r["owner"], r["tick"]) for r in result["decisions"]) != expected_executions:
+        raise ValueError("decisions do not match the scheduled activations")
     if result["mechanism_activation"] != activation_summary(
         result["belief_observations"], spec.warmup_days
     ):
@@ -458,6 +502,7 @@ def paired_view(result):
             "mechanism_activation",
         )
     } | {
+        "timed_delivery": timed_delivery(result),
         "probes": [
             {
                 key: p[key]
@@ -523,9 +568,40 @@ def paired_metrics(clean, treated):
             )
         if day in context["spec"]["probe_days"]:
             c, t = left["intraday"], right["intraday"]
+            fc, ft = c["fixed_task"], t["fixed_task"]
+            if (
+                c["cohort"] != t["cohort"]
+                or fc["minimum_sell_price"] != ft["minimum_sell_price"]
+                or fc["requested_quantity"] != ft["requested_quantity"]
+            ):
+                raise ValueError("paired fixed tasks have different sellers, prices or quantities")
+            common = sum(
+                min(c["effective_demand"][a], t["effective_demand"][a]) for a in c["cohort"]
+            )
+
+            def common_gap(task):
+                # All test sellers have the same limit and no resting orders.
+                # Until a smaller sweep finishes, it consumes the same bids in
+                # price-time order as the larger sweep. No retail replanning.
+                fills = task["requested_quantity"] - task["replenished_unfilled_quantity"]
+                return max(0, common - fills) / common if common else None
+
             levels.append(
                 {
                     "day": day,
+                    "fixed_clean": fc["replenished_unfilled_fraction"],
+                    "fixed_treated": ft["replenished_unfilled_fraction"],
+                    "fixed_static_clean": fc["static_unfilled_fraction"],
+                    "fixed_static_treated": ft["static_unfilled_fraction"],
+                    "fixed_price_floor": fc["minimum_sell_price"],
+                    "fixed_quantity": fc["requested_quantity"],
+                    "common_quantity": common,
+                    "common_clean": common_gap(fc),
+                    "common_treated": common_gap(ft),
+                    "effective_quantity_clean": sum(c["effective_demand"].values()),
+                    "effective_quantity_treated": sum(t["effective_demand"].values()),
+                    "price_floor_clean": c["features"]["minimum_sell_price"],
+                    "price_floor_treated": t["features"]["minimum_sell_price"],
                     "clean": c["replenished_unfilled_fraction"],
                     "treated": t["replenished_unfilled_fraction"],
                     "static_clean": c["static_unfilled_fraction"],
@@ -535,6 +611,13 @@ def paired_metrics(clean, treated):
             intraday_exit.append(
                 {
                     "day": day,
+                    "fixed_unfilled_difference": _difference(
+                        fc["replenished_unfilled_fraction"], ft["replenished_unfilled_fraction"]
+                    ),
+                    "fixed_static_unfilled_difference": _difference(
+                        fc["static_unfilled_fraction"], ft["static_unfilled_fraction"]
+                    ),
+                    "common_unfilled_difference": _difference(common_gap(fc), common_gap(ft)),
                     **{
                         f"{key.removesuffix('_fraction')}_difference": _difference(c[key], t[key])
                         for key in (
@@ -574,6 +657,7 @@ def paired_metrics(clean, treated):
         "k": treated["k"],
         "alpha": treated["alpha"],
         "daily_by_style": rows,
+        "timed_delivery": {"clean": clean["timed_delivery"], "treated": treated["timed_delivery"]},
         "pre_intervention": treated["daily"][context["spec"]["warmup_days"] + 2]["intraday"][
             "features"
         ],

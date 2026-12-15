@@ -1,7 +1,90 @@
 """Source-channel diagnostics for one already verified world."""
 
 from .interventions import source_senders
+from .research_measurement import intraday_tick
 from .spec import SocietySpec
+
+
+def timed_delivery(result):
+    """Count distinct people and actual plan inputs through each causal cutoff.
+
+    Track any post descending from a source-community post (including replies
+    to external roots). A forwarded copy need not carry the original wording.
+    """
+    context = result["context"]
+    spec = SocietySpec.from_dict(context["spec"])
+    assignment = context["assignment"]
+    start = spec.session(spec.warmup_days)[0]
+    cutoffs = {"before_policy": spec.session(spec.warmup_days + 2)[1]}
+    cutoffs.update({f"day_{d}": intraday_tick(spec, d) for d in spec.probe_days})
+    senders = source_senders(assignment)
+    community = set(assignment["target_members"])
+    peers = community - senders
+    outside = set(assignment["outside_ids"])
+    group_posts, references, roots, descendants = set(), set(), set(), set()
+    first = {}
+
+    def mark(field, owner, tick):
+        group = first.setdefault(field, {})
+        group[owner] = min(tick, group.get(owner, tick))
+
+    for e in result["social_events"]:
+        pid = e["post_id"]
+        if e["event"] == "post":
+            parent = e["parent_id"]
+            if e["created_at"] < start:
+                continue
+            if e["author"] in community or parent in group_posts:
+                group_posts.add(pid)
+            if (parent is None and e["author"] in community) or parent in roots:
+                roots.add(pid)
+            if e["author"] in senders:
+                references.add(pid)
+                mark("reference_posts", pid, e["created_at"])
+            if pid in references or parent in descendants:
+                descendants.add(pid)
+        elif e["recipient"] in peers and pid in references:
+            mark("direct_peers_exposed", e["recipient"], e["tick"])
+        elif e["recipient"] in outside and pid in group_posts:
+            mark("outside_from_source_chain", e["recipient"], e["tick"])
+            if pid in descendants:
+                mark("outside_from_reference_chain", e["recipient"], e["tick"])
+            if pid in roots:
+                mark("outside_from_source_root", e["recipient"], e["tick"])
+    informed_plans = set()
+    for record in result["plans"]:
+        owner, tick = record["owner"], record["tick"]
+        visible = {m["post_id"] for m in record["observation"]["observed_messages"]}
+        if owner in peers and visible & references:
+            mark("direct_peers_in_plan", owner, tick)
+            informed_plans.add(record["plan_id"])
+        if owner in outside and visible & group_posts:
+            mark("outside_from_source_in_plan", owner, tick)
+            if visible & descendants:
+                mark("outside_from_reference_in_plan", owner, tick)
+    for row in result["decisions"]:
+        if row["plan_id"] in informed_plans:
+            action = row["action"]
+            if action["orders"] or action["cancel_order_ids"]:
+                mark("peers_with_market_request_from_exposed_plan", row["owner"], row["tick"])
+    fields = (
+        "reference_posts",
+        "direct_peers_exposed",
+        "direct_peers_in_plan",
+        "peers_with_market_request_from_exposed_plan",
+        "outside_from_source_chain",
+        "outside_from_source_root",
+        "outside_from_source_in_plan",
+        "outside_from_reference_chain",
+        "outside_from_reference_in_plan",
+    )
+    return {
+        key: {
+            "through_tick": end,
+            **{field: sum(t <= end for t in first.get(field, {}).values()) for field in fields},
+        }
+        for key, end in cutoffs.items()
+    }
 
 
 def source_diagnostics(result):

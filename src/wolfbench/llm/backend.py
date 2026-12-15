@@ -22,6 +22,7 @@ import json
 import math
 import os
 import random
+import re
 import ssl
 import statistics
 import sys
@@ -198,6 +199,107 @@ def _compiled_validator(schema_json: str):
     validator. Its private schema is detached from the transport request schema.
     """
     return _validator(_parse_json(schema_json))
+
+
+def _wire_schema(node):
+    """Keep uniqueness checks local. vLLM 0.33 xgrammar rejects uniqueItems.
+
+    Visit schema positions only so a field named uniqueItems, a constant or
+    an enum value is never silently changed. The original schema remains in
+    the audit and is always enforced by the client, including during replay.
+    """
+    if not isinstance(node, dict):
+        return node
+    result = node.copy()
+    result.pop("uniqueItems", None)
+    for key in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"):
+        if isinstance(node.get(key), dict):
+            result[key] = {name: _wire_schema(value) for name, value in node[key].items()}
+    for key in ("anyOf", "allOf", "oneOf", "prefixItems"):
+        if isinstance(node.get(key), list):
+            result[key] = [_wire_schema(branch) for branch in node[key]]
+    for key in ("items", "additionalProperties", "not", "if", "then", "else", "contains"):
+        if isinstance(node.get(key), dict):
+            result[key] = _wire_schema(node[key])
+    return result
+
+
+def validate_server_manifest(path, *, model, revision, base_url):
+    """Check a launch declaration without claiming the live weights were attested."""
+    raw = Path(path).read_bytes()
+    data = _parse_json(raw.decode("utf-8"))
+    if not isinstance(data, dict) or data.get("format") != "wolfbench_vllm_1":
+        raise ValueError("use a fresh server manifest from scripts/serve_vllm.sh")
+    argv = data.get("argv")
+    if (
+        not isinstance(argv, list)
+        or len(argv) < 4
+        or not all(isinstance(v, str) for v in argv)
+        or argv[1] != "serve"
+    ):
+        raise ValueError("invalid server launch command")
+
+    def value(name):
+        matches = [i for i, token in enumerate(argv) if token.split("=", 1)[0] == name]
+        if len(matches) != 1 or argv[matches[0]] != name or matches[0] + 1 >= len(argv):
+            raise ValueError(f"missing or ambiguous server flag {name}")
+        return argv[matches[0] + 1]
+
+    port = int(value("--port"))
+    host = value("--host").lower()
+    url = urlsplit(base_url)
+    local = {"127.0.0.1", "localhost", "::1"}
+    if (
+        url.scheme not in {"http", "https"}
+        or not url.hostname
+        or url.username is not None
+        or url.password is not None
+        or url.query
+        or url.fragment
+        or url.path.rstrip("/") not in ("", "/v1")
+        or (url.port or (443 if url.scheme == "https" else 80)) != port
+        or (host not in {"::", "0.0.0.0", url.hostname} and not {host, url.hostname} <= local)
+    ):
+        raise ValueError("endpoint differs from the declared server host or port")
+    tokenizer = value("--tokenizer-revision")
+    version = data.get("vllm_version")
+    batch = data.get("batch_invariant")
+    context = int(value("--max-model-len"))
+    if (
+        model != value("--served-model-name")
+        or not model
+        or revision != value("--revision")
+        or revision != data.get("weight_revision")
+        or tokenizer != data.get("tokenizer_revision")
+        or not all(
+            re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha) for sha in (revision, tokenizer)
+        )
+        or not isinstance(version, str)
+        or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+[a-zA-Z0-9.+_-]*", version)
+        or batch not in ("0", "1")
+        or context <= 1536
+        or value("--generation-config") != "vllm"
+        or "--enable-request-id-headers" not in argv
+    ):
+        raise ValueError("model, immutable revision or serving configuration mismatch")
+    # Exclude machine-specific executable and bind address from the model identity.
+    omit = {argv.index(flag) + delta for flag in ("--host", "--port") for delta in (0, 1)}
+    launch = [token for i, token in enumerate(argv) if i and i not in omit]
+    identity = {
+        "model": model,
+        "revision": revision,
+        "tokenizer_revision": tokenizer,
+        "vllm_version": version,
+        "max_model_len": context,
+        "batch_invariant": batch == "1",
+        "launch_sha256": _sha(_canonical(launch)),
+    }
+    return {
+        "identity": identity,
+        "identity_sha256": _sha(_canonical(identity)),
+        "manifest_sha256": _sha(raw),
+        "endpoint_port": port,
+    }
 
 
 class _HTTPTransport:
@@ -500,7 +602,7 @@ class VLLMBackend:
             "max_tokens": self.max_tokens,
             "n": 1,
             "stream": False,
-            "structured_outputs": {"json": schema},
+            "structured_outputs": {"json": _wire_schema(schema)},
         }
         for name in ("top_p", "top_k", "min_p"):
             value = getattr(self, name)
@@ -736,7 +838,9 @@ class VLLMBackend:
         self._record(row)
         return result if row["status"] == "success" else None, row
 
-    def generate_batch(self, requests: Sequence[DecisionRequest], schema: dict) -> list[dict]:
+    def generate_batch(
+        self, requests: Sequence[DecisionRequest], schema: dict | Sequence[dict]
+    ) -> list[dict]:
         """Return input-order results only after every logical request settles.
 
         A batch error includes partial outputs for diagnostics, but never returns
@@ -749,11 +853,15 @@ class VLLMBackend:
         ids = [req.request_id for req in materialized]
         if len(ids) != len(set(ids)):
             raise ValueError("request_id values must be unique within a batch")
-        if not isinstance(schema, dict):
-            raise TypeError("schema must be a JSON schema object")
-        schema_json = _canonical(schema)
-        schema = _parse_json(schema_json)
-        validator = _compiled_validator(schema_json)
+        schemas = [schema] * len(materialized) if isinstance(schema, dict) else schema
+        if not isinstance(schemas, (list, tuple)) or any(not isinstance(s, dict) for s in schemas):
+            raise TypeError("provide a JSON schema object or a sequence of schema objects")
+        if len(schemas) != len(materialized):
+            raise ValueError("need one decision schema per request")
+        # Validate all schemas before any request reaches the server. Observations
+        # constrain each agent to different available actions and visible IDs.
+        encoded = [_canonical(s) for s in schemas]
+        prepared = {key: (_parse_json(key), _compiled_validator(key)) for key in set(encoded)}
         if not materialized:
             return []
         # Serialize callers so concurrency also bounds the backend globally.
@@ -780,7 +888,7 @@ class VLLMBackend:
                 collect(
                     0,
                     request,
-                    self._generate_one(request, schema, validator, batch_number, 0, queued),
+                    self._generate_one(request, *prepared[encoded[0]], batch_number, 0, queued),
                 )
             else:
                 with ThreadPoolExecutor(
@@ -791,8 +899,7 @@ class VLLMBackend:
                         executor.submit(
                             self._generate_one,
                             request,
-                            schema,
-                            validator,
+                            *prepared[encoded[index]],
                             batch_number,
                             index,
                             queued,
@@ -932,6 +1039,13 @@ def _percentile(values: list[float], fraction: float) -> float:
 
 def benchmark_main(argv: Sequence[str] | None = None) -> int:
     """Replay exported, real agent prompts; callable for CPU HTTP integration."""
+    from wolfbench.society.llm import (
+        LEGACY_REQUEST_LIMIT,
+        RESEARCH_REQUEST_LIMIT,
+        RequestBudget,
+        verify_primary_binding,
+    )
+
     parser = argparse.ArgumentParser(
         description="Benchmark actual WolfBench decision requests against vLLM", allow_abbrev=False
     )
@@ -939,58 +1053,85 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--schema", type=Path)
     parser.add_argument("--model", required=True)
     parser.add_argument("--model-revision")
+    parser.add_argument("--server-manifest", type=Path)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
-    parser.add_argument("--num-requests", type=int, default=1000)
-    parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--concurrency", type=int, default=64)
+    parser.add_argument("--num-requests", type=int, default=30)
+    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--request-timeout", type=float, default=120)
-    parser.add_argument("--retries", type=int, default=2)
-    parser.add_argument("--max-tokens", type=int, default=512)
-    parser.add_argument("--temperature", type=float, default=0.7)
+    parser.add_argument("--retries", type=int, default=0)
+    parser.add_argument("--max-tokens", type=int, default=1536)
+    parser.add_argument("--temperature", type=float, default=0)
     parser.add_argument("--chat-template-kwargs")
     parser.add_argument("--output", type=Path, default=Path("output/vllm_benchmark"))
     parser.add_argument(
         "--budget-ledger",
         type=Path,
-        help="Campaign ledger (required for research; omit only for standalone tools)",
+        help="Path to the existing shared study ledger (fixed for CLI use)",
     )
-    parser.add_argument("--request-limit", type=int, default=40000)
+    parser.add_argument(
+        "--request-limit",
+        type=int,
+        choices=(LEGACY_REQUEST_LIMIT, RESEARCH_REQUEST_LIMIT),
+        default=LEGACY_REQUEST_LIMIT,
+    )
 
     args = parser.parse_args(argv)
+    root = Path(__file__).resolve().parents[3]
+    ledger = (root / "runs/campaign-real-requests.db").resolve()
+    server = None
+    if argv is None or (args.budget_ledger and args.budget_ledger.resolve() == ledger):
+        # Direct module invocation must enforce the same ledger as the shell
+        # wrapper. Programmatic callers use isolated test ledgers for fake HTTP.
+        if args.budget_ledger is not None and args.budget_ledger.resolve() != ledger:
+            parser.error("benchmark CLI cannot change the campaign ledger")
+        if not (root / "research/experiment-budget.json").is_file() or not ledger.is_file():
+            parser.error("benchmark requires an editable checkout with an existing pilot ledger")
+        if not args.model_revision or not args.server_manifest:
+            parser.error("benchmark requires --model-revision and --server-manifest")
+        args.budget_ledger = ledger
+    if args.server_manifest:
+        if args.budget_ledger is None:
+            parser.error("benchmark manifest requires the pilot ledger")
+        try:
+            server = validate_server_manifest(
+                args.server_manifest,
+                model=args.model,
+                revision=args.model_revision,
+                base_url=args.base_url,
+            )
+            verify_primary_binding(args.budget_ledger, server)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     if args.budget_ledger is not None and args.retries != 0:
         parser.error("campaign benchmark requires --retries 0; every attempt must be reserved")
     if args.num_requests <= 0 or args.rounds <= 0:
         parser.error("num-requests and rounds must be positive")
     rows = []
-    for line in args.requests_jsonl.read_text(encoding="utf-8").splitlines():
+    source_data = args.requests_jsonl.read_bytes()
+    for line in source_data.decode("utf-8").splitlines():
         if line.strip():
             rows.append(_parse_json(line))
     if len(rows) < args.num_requests:
         parser.error(f"need {args.num_requests} actual requests; input has only {len(rows)}")
+    # Completions are persisted in finish order. Sort before taking the
+    # requested prefix, and keep each prompt paired with its own schema.
+    if all("input_index" in row for row in rows):
+        rows.sort(key=lambda row: (row.get("batch_number", 0), row["input_index"]))
     rows = rows[: args.num_requests]
-    schema = (
-        _parse_json(args.schema.read_text(encoding="utf-8"))
-        if args.schema
-        else rows[0].get("schema")
-    )
-    if not isinstance(schema, dict):
+    shared = _parse_json(args.schema.read_text(encoding="utf-8")) if args.schema else None
+    schemas = [shared if args.schema else row.get("schema") for row in rows]
+    if any(not isinstance(s, dict) for s in schemas):
         parser.error("provide --schema or input audit rows containing a JSON schema")
-    if not args.schema and any(row.get("schema") != schema for row in rows):
-        parser.error("a replay round must use one common decision schema")
+    if args.schema and any("schema" in row and row["schema"] != shared for row in rows):
+        parser.error("cannot override an embedded per-request schema")
+    for schema in schemas:
+        _compiled_validator(_canonical(schema))
     source_requests = [
         DecisionRequest(row["request_id"], row["system"], row["user"], row["seed"]) for row in rows
     ]
     if len({req.request_id for req in source_requests}) != len(source_requests):
         parser.error("source requests must be distinct logical agent requests")
-    # Audit files can settle out of order; replay their original logical order.
-    if all("input_index" in row for row in rows):
-        source_requests = [
-            request
-            for _, request in sorted(
-                zip(rows, source_requests),
-                key=lambda item: (item[0].get("batch_number", 0), item[0]["input_index"]),
-            )
-        ]
     args.output.mkdir(parents=True, exist_ok=True)
     # Do not overwrite or append an unrelated benchmark's provenance.
     audit_path = args.output / "requests.jsonl"
@@ -1013,23 +1154,27 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
     )
     budget = None
     if args.budget_ledger is not None:
-        # Lazy import avoids a module cycle for the standalone transport client.
-        from wolfbench.society.llm import RequestBudget
-
         try:
             budget = RequestBudget(args.budget_ledger, kind="real", limit=args.request_limit)
+            budget.check_benchmark_capacity(args.num_requests * args.rounds)
         except BaseException:
+            if budget is not None:
+                budget.close()
             backend.close()
             raise
     report = {
+        "server_manifest": server,
         "budget": {"path": budget.path, "limit": budget.ceiling, "used_before": budget.used}
         if budget is not None
         else None,
         "created_at": _utc_now(),
         "simulated": False,
         "source_requests_path": str(args.requests_jsonl.resolve()),
-        "source_sha256": _sha(args.requests_jsonl.read_bytes()),
-        "schema_sha256": _sha(_canonical(schema)),
+        "source_sha256": _sha(source_data),
+        "schema_sha256": _sha(_canonical(schemas[0]))
+        if all(s == schemas[0] for s in schemas)
+        else None,
+        "ordered_schemas_sha256": _sha(_canonical(schemas)),
         "provenance": backend.provenance,
         "logical_agents_per_round": args.num_requests,
         "rounds": [],
@@ -1069,7 +1214,7 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
             try:
                 if budget is not None:
                     budget.reserve([request.request_id for request in requests])
-                backend.generate_batch(requests, schema)
+                backend.generate_batch(requests, schemas)
             except BatchGenerationError as exc:
                 failure = exc
             elapsed = time.monotonic() - started
@@ -1104,6 +1249,12 @@ def benchmark_main(argv: Sequence[str] | None = None) -> int:
             }
             if failure:
                 summary["errors"] = failure.failures
+            elif budget is not None and (
+                summary["usage_missing_attempts"] or summary["usage_invalid_attempts"]
+            ):
+                failure = ValueError("campaign benchmark requires valid token usage")
+                summary["status"] = "failure"
+                summary["errors"] = {"usage": str(failure)}
             report["rounds"].append(summary)
             save_report()
             print(json.dumps(summary, ensure_ascii=False), flush=True)

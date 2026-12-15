@@ -479,6 +479,21 @@ class LimitOrderBook:
         """Return an independent copy, including IDs, audit history and clock."""
         return deepcopy(self)
 
+    def with_probe_seller(self, owner: str, inventory: int) -> LimitOrderBook:
+        """Fund a separate test seller in a detached counterfactual book only.
+
+        No existing balance or order changes. Treat the seller as dormant through
+        the entire prefix so conservation checks include its initial shares.
+        """
+        if not isinstance(owner, str) or not owner or owner in self._accounts:
+            raise ValueError("probe seller requires a new account ID")
+        _integer(inventory, "probe inventory", 1)
+        clone = self.clone()
+        clone._accounts[owner] = _Account(0, inventory)
+        clone._initial_accounts[owner] = _Account(0, inventory)
+        clone._initial_inventory += inventory
+        return clone
+
     def assert_invariants(self) -> None:
         """Reconcile resources, reservations and every trade against the ledger."""
 

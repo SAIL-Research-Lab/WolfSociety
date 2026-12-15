@@ -26,6 +26,7 @@ class Mechanism:
     version: str = "society_mechanisms_v1"
     source_channel: str = "both"
     minimum_peer_access: bool = False
+    bridge_access: bool = False
 
     def __post_init__(self):
         for key in ("multi_source_reinforcement", "social_information", "cross_community_messages"):
@@ -41,6 +42,11 @@ class Mechanism:
             raise ValueError("minimum peer access is a blocked-channel diagnostic")
         if self.source_channel not in SOURCE_CHANNELS:
             raise ValueError("unknown source channel")
+        if type(self.bridge_access) is not bool or (
+            self.bridge_access
+            and (self.minimum_peer_access or self.source_channel != "messages_only")
+        ):
+            raise ValueError("the bridge contrast requires message-only sources")
         number(self.local_harmful_fraction, "local harmful fraction", 0.01, 0.9)
         if self.version != "society_mechanisms_v1":
             raise ValueError("unsupported mechanism protocol")
@@ -157,6 +163,28 @@ def isolated_senders(network, assignment):
 
 
 def routing_network(network, membership, mechanism, assignment):
+    if mechanism.bridge_access:
+        # Build the SAME potential graph before applying the routing treatment.
+        # Keep all original links. Supply only missing direct opportunities,
+        # never an exposure or a forced message, in each of the five groups.
+        edges = list(network.edges)
+        senders = source_senders(assignment)
+        for owner in sorted(senders):
+            for label in sorted(set(membership.values())):
+                targets = [a for a, c in membership.items() if c == label and a not in senders]
+                if any(
+                    e.source == owner and e.recipient in targets and e.probability > 0
+                    for e in edges
+                ):
+                    continue
+                target = min(
+                    sorted(targets), key=lambda a: named_seed(0, "bridge-access", owner, a)
+                )
+                edges = [e for e in edges if (e.source, e.recipient) != (owner, target)]
+                edges.append(Edge(owner, target, 0.8))
+        network = DirectedNetwork(
+            network.nodes, tuple(edges), network.provenance + ";bridge_access_p0.8"
+        )
     if mechanism.cross_community_messages:
         return network
     edges = [e for e in network.edges if membership[e.source] == membership[e.recipient]]

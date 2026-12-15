@@ -8,9 +8,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from wolfbench.artifacts import canonical_hash, file_sha256, loads_json, read_json, write_json
-from wolfbench.llm.backend import benchmark_main
-from wolfbench.society.llm import RequestBudget
-from wolfbench.society.runner import _bind_model
+from wolfbench.llm.backend import benchmark_main, validate_server_manifest
+from wolfbench.society.llm import RequestBudget, verify_primary_binding
+from wolfbench.society.runner import _analyze_batch
 
 ROOT = Path(__file__).resolve().parents[1]
 LEVELS = (1, 2, 4, 8)
@@ -66,7 +66,7 @@ def gpu_samples(out):
             process.wait()
 
 
-def sweep(batch, output, ledger, *, base_url, monitor=False):
+def sweep(batch, output, ledger, *, base_url, server_manifest=None, monitor=False):
     plan = read_json(batch / "check_plan.json")
     run = read_json(batch / "report.json")
     config = plan["backend"]
@@ -85,16 +85,34 @@ def sweep(batch, output, ledger, *, base_url, monitor=False):
         raise ValueError("pilot request archive differs")
     if not ledger.is_file():
         raise ValueError("original ledger missing")
+    if ledger.resolve() == (ROOT / "runs/campaign-real-requests.db").resolve():
+        # Check the complete pilot against the current source, not just a
+        # potentially stale pass bit, before spending the replay allowance.
+        if not server_manifest or not config.get("server_manifest") or "campaign" not in plan:
+            raise ValueError("replay requires a verified pilot and launch manifest")
+        _analyze_batch(batch, {}, set())
+    if server_manifest:
+        current = validate_server_manifest(
+            server_manifest, model=config["model"], revision=config["revision"], base_url=base_url
+        )
+        if current["identity_sha256"] != config["server_manifest"]["identity_sha256"]:
+            raise ValueError("replay server differs from the pilot")
+        verify_primary_binding(ledger, current)
     rows = sample_prompts(path)
+    source = {
+        r["request_id"]: r.get("decision")
+        for r in (loads_json(line) for line in path.read_bytes().splitlines())
+    }
+    original = {r["request_id"]: source[r["request_id"]] for r in rows}
+    if any(v is None for v in original.values()) and "campaign" in plan:
+        raise ValueError("missing pilot decisions")
+    with RequestBudget(ledger, limit=config["request_limit"]) as budget:
+        budget.check_benchmark_capacity(len(LEVELS) * SAMPLE)
     output.mkdir(parents=True, exist_ok=False)
     sample = output / "sample.jsonl"
     with sample.open("x") as stream:
         for row in rows:
             stream.write(json.dumps(row) + "\n")
-    with RequestBudget(ledger, limit=config["request_limit"]) as budget:
-        if budget.used + len(LEVELS) * SAMPLE > budget.ceiling:
-            raise ValueError("insufficient remaining budget for sweep")
-    _bind_model(ledger, "primary", config)
     results = []
     for concurrency in LEVELS:
         out = output / f"c{concurrency}"
@@ -127,6 +145,8 @@ def sweep(batch, output, ledger, *, base_url, monitor=False):
             "--output",
             str(out),
         ]
+        if server_manifest:
+            args.extend(["--server-manifest", str(server_manifest)])
         if monitor:
             with gpu_samples(out):
                 status = benchmark_main(args)
@@ -149,11 +169,18 @@ def sweep(batch, output, ledger, *, base_url, monitor=False):
         results.append(
             {"concurrency": concurrency, "decision_hash": canonical_hash(decisions), **stats}
         )
-    stable = all(r["decision_hash"] == results[0]["decision_hash"] for r in results)
+    baseline = (
+        canonical_hash(original)
+        if all(v is not None for v in original.values())
+        else results[0]["decision_hash"]
+    )
+    stable = all(r["decision_hash"] == baseline for r in results)
     fastest = max(results, key=lambda r: r["requests_per_second"])
     report = {
         "replayed_requests": SAMPLE * len(LEVELS),
         "decision_invariance": stable,
+        "compared_to_pilot": all(v is not None for v in original.values()),
+        "baseline_decision_hash": baseline,
         "candidate_concurrency": fastest["concurrency"] if stable else None,
         "scope": "pilot replay only; verify on independent simulation groups",
         "results": results,
@@ -166,6 +193,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batch", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--server-manifest", type=Path, required=True)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     parser.add_argument("--monitor-local-gpu", action="store_true")
     args = parser.parse_args()
@@ -174,6 +202,9 @@ if __name__ == "__main__":
         args.output,
         ROOT / "runs/campaign-real-requests.db",
         base_url=args.base_url,
+        server_manifest=args.server_manifest,
         monitor=args.monitor_local_gpu,
     )
     print(json.dumps(summary, indent=2))
+    if not summary["decision_invariance"] or not summary["compared_to_pilot"]:
+        raise SystemExit("Replay failed to reproduce pilot decisions")

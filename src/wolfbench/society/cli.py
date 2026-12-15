@@ -38,6 +38,18 @@ def main(argv=None):
     )
     plan.add_argument("--inputs", type=Path, default=Path("examples/stock_society_inputs.json"))
     plan.add_argument("--output", type=Path, required=True)
+    preflight = commands.add_parser(
+        "preflight", help="inspect a frozen study offline without spending requests"
+    )
+    preflight.add_argument(
+        "--inputs", type=Path, default=Path("examples/stock_society_inputs.json")
+    )
+    preflight.add_argument("--plan", type=Path, required=True)
+    preflight.add_argument("--output-root", type=Path)
+    preflight.add_argument("--server-manifest", type=Path)
+    preflight.add_argument("--model")
+    preflight.add_argument("--revision")
+    preflight.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     run = commands.add_parser("run", help="run a frozen stage or subset, with Mock by default")
     run.add_argument("--inputs", type=Path, default=Path("examples/stock_society_inputs.json"))
     run.add_argument("--plan", type=Path, required=True)
@@ -45,6 +57,7 @@ def main(argv=None):
     run.add_argument("--stage", choices=STAGES, required=True)
     run.add_argument("--retail", type=int, choices=GRID)
     run.add_argument("--seed", type=int)
+    run.add_argument("--split", help="select one frozen split, e.g. train or scale_test")
     run.add_argument("--route", choices=ROUTES)
     run.add_argument("--source-channel", choices=SOURCE_CHANNELS)
     run.add_argument("--capacity", type=float, choices=CAPACITIES)
@@ -53,6 +66,11 @@ def main(argv=None):
     run.add_argument("--backend", choices=("mock", "real"), default="mock")
     run.add_argument("--model")
     run.add_argument("--revision")
+    run.add_argument(
+        "--server-manifest",
+        type=Path,
+        help="launch manifest from serve_vllm.sh, required for the real backend",
+    )
     run.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     run.add_argument(
         "--request-limit",
@@ -90,6 +108,18 @@ def main(argv=None):
                 "request_ceiling_with_reserve": plan["budget"]["proposed_envelope"],
                 "formal_experiments_started": False,
             }
+        elif args.command == "preflight":
+            from .preflight import preflight as check_study
+
+            result = check_study(
+                read_json(args.inputs),
+                read_json(args.plan),
+                server_manifest=args.server_manifest,
+                model=args.model,
+                revision=args.revision,
+                base_url=args.base_url,
+                output_root=args.output_root,
+            )
         elif args.command == "run":
             report = run_campaign(
                 read_json(args.inputs),
@@ -98,6 +128,7 @@ def main(argv=None):
                 stage=args.stage,
                 retail=args.retail,
                 seed=args.seed,
+                split=args.split,
                 route=args.route,
                 source_channel=args.source_channel,
                 capacity=args.capacity,
@@ -107,6 +138,7 @@ def main(argv=None):
                     kind=args.backend,
                     model=args.model,
                     revision=args.revision,
+                    server_manifest=args.server_manifest,
                     base_url=args.base_url,
                     request_limit=args.request_limit,
                 ),

@@ -28,14 +28,19 @@ def initial_accounts(spec):
     return accounts
 
 
-def background_diagnostic(book, owner, spec, *, tick, sequence, close, volatility):
+def background_diagnostic(
+    book, owner, spec, *, tick, sequence, close, volatility, protected_ids=()
+):
     """Record the unchanged quote rule and its actual ledger interval."""
     before = book.observation(owner)
     side = "buy" if sequence % 2 == 0 else "sell"
     existing = [oid for oid, order in before["own_open_orders"].items() if order["side"] == side]
+    # A policy bid still reserves cash, but it is not a regular quote to replace.
+    protected = [oid for oid in existing if oid in protected_ids]
+    regular = [oid for oid in existing if oid not in protected_ids]
     prefix = book.event_count
     reason = _quote_or_cancel(
-        book, owner, spec, before, side, existing, tick=tick, close=close, volatility=volatility
+        book, owner, spec, before, side, regular, tick=tick, close=close, volatility=volatility
     )
     return {
         "owner": owner,
@@ -45,6 +50,7 @@ def background_diagnostic(book, owner, spec, *, tick, sequence, close, volatilit
         "volatility": volatility,
         "volatility_threshold_exceeded": volatility > 0.12,
         "same_side_order_ids": sorted(existing),
+        **({"protected_order_ids": sorted(protected)} if protected else {}),
         "before_account": before["account"],
         "reason": reason,
         "event_start": prefix,

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from itertools import product
 
+import networkx as nx
+
 from wolfbench.artifacts import canonical_hash
 
 from .autonomy import DecisionProtocol
@@ -15,6 +17,7 @@ from .interventions import (
     isolated_senders,
     resolve_research_allocation,
     routing_network,
+    source_senders,
 )
 from .policy import NOTICE_NAMES, POLICY_NAMES
 from .topology import TopologyProtocol, build_topologies
@@ -31,6 +34,8 @@ CHANNELS = "source_channels"
 NOTICE = "correction_visibility"
 MECHANISM_SEEDS = (6001, 6114, 6227, 6340)
 BLOCKED = ("blocked",)
+BRIDGE = "communication_replication"
+BRIDGE_SEEDS = tuple(8001 + 113 * i for i in range(40))
 
 
 @dataclass(frozen=True)
@@ -54,12 +59,13 @@ STAGES = {
         tuple(GRID), MECHANISM_SEEDS, paired_only=True, routes=BLOCKED, channels=SOURCE_CHANNELS
     ),
     NOTICE: Stage(tuple(GRID), MECHANISM_SEEDS, paired_only=True, routes=BLOCKED),
-    "mixed_controller_sensitivity": Stage((50,), CONFIRM[:4], (0, 0.2, 0.5)),
+    BRIDGE: Stage((20,), BRIDGE_SEEDS, channels=("messages_only",), paired_only=True),
+    "mixed_controller_sensitivity": Stage((50,), CONFIRM[:4], (0, 0.2, 0.5), paired_only=True),
     "long_horizon_validation": Stage(
         (20, 100), (7001, 7114), days=30, paired_only=True, routes=BLOCKED, capacities=(1.0,)
     ),
-    "second_model": Stage((50,), CONFIRM[:4]),
-    "planning_frequency_four": Stage((50,), CONFIRM[:2], cap=4, routes=BLOCKED),
+    "second_model": Stage((50,), CONFIRM[:4], paired_only=True),
+    "planning_frequency_four": Stage((50,), CONFIRM[:2], cap=4, routes=BLOCKED, paired_only=True),
 }
 
 
@@ -103,9 +109,11 @@ def research_bundle(source, group):
 
 
 def _split(stage, n, seed):
+    if stage == BRIDGE:
+        return "replication"
     if stage in (CHANNELS, NOTICE):
         if n == 100:
-            return "scale_test" if seed == MECHANISM_SEEDS[0] else "scale_and_seed_test"
+            return "scale_test"
         return "diagnostic" if seed == MECHANISM_SEEDS[0] else "replication"
     if stage != MAIN:
         return "diagnostic" if stage in ("interface", "development") else "sensitivity"
@@ -125,6 +133,8 @@ def _groups(name, stage):
         stage.channels,
     )
     for n, seed, share, capacity, route, channel in axes:
+        if name == BRIDGE and capacity != CAPACITIES[BRIDGE_SEEDS.index(seed) % 2]:
+            continue
         dose = POLICY_K[n]
         ks = [dose] if pilot else [0, dose] if stage.paired_only else list(GRID[n])
         family, policies = None, ()
@@ -157,6 +167,7 @@ def _groups(name, stage):
                 cross_community_messages=route == "open",
                 source_channel=channel,
                 minimum_peer_access=name in (CHANNELS, NOTICE),
+                bridge_access=name == BRIDGE,
             ).to_dict(),
             "policy_family": family,
             "policy_names": list(policies),
@@ -187,6 +198,11 @@ def experiment_budget():
             "k_grid_by_size": {str(g["retail"]): g["k_grid"] for g in groups},
             "requests_upper_bound": attempts,
         }
+        if name == BRIDGE:
+            summary.update(
+                bridge_access=True,
+                capacity_by_seed={str(g["seed"]): g["capacity"] for g in groups},
+            )
         if name == "interface":
             summary.update(
                 requests_upper_bound=PILOT_ALLOWANCE,
@@ -216,8 +232,11 @@ def experiment_budget():
     total = sum(s["requests_upper_bound"] for s in stages)
     reserve = (total + 9) // 10
     return {
-        "schema_version": "retail_matrix_v2",
-        "measurement": "intraday_and_natural_v2",
+        "schema_version": "retail_matrix_v3",
+        "measurement": "intraday_fixed_and_natural_v3",
+        "policy_protocol": "day3_policy_v3",
+        "support_seconds_before_close": 3600,
+        "delivery_windows": ["before_policy", "through_each_intraday_probe"],
         "max_retail_population": max(GRID),
         "sizes": list(GRID),
         "main_llm_coverage": 1,
@@ -235,10 +254,29 @@ def experiment_budget():
     }
 
 
+def _opportunity(network, assignment):
+    """Structural upper bounds only. Time, activation and attention still matter."""
+    graph = nx.DiGraph()
+    graph.add_nodes_from(network.nodes)
+    graph.add_edges_from((e.source, e.recipient) for e in network.edges if e.probability > 0)
+    sources = source_senders(assignment)
+    outside = set(assignment["outside_ids"])
+    peers = set(assignment["target_members"]) - sources
+    direct = {v for s in sources for v in graph.successors(s)}
+    downstream = {v for s in sources for v in nx.descendants(graph, s)}
+    return {
+        "direct_peers": len(direct & peers),
+        "direct_outside": len(direct & outside),
+        "reachable_outside": len(downstream & outside),
+        "outside_size": len(outside),
+    }
+
+
 def campaign_plan(bundle):
     """Freeze real graph and roster hashes before any model calls or outcomes."""
     validate_bundle(bundle)
     graphs, assignments, rosters, groups = {}, {}, {}, []
+    opportunity = {}
     for name, stage in STAGES.items():
         for g in _groups(name, stage):
             key = g["retail"], g["seed"]
@@ -267,6 +305,10 @@ def campaign_plan(bundle):
                 graph, graphs[key].membership, Mechanism(**g["mechanism"]), allocation
             )
             g["routing_network_hash"] = route.sha256
+            key = (route.sha256, g["assignment_hash"])
+            if key not in opportunity:
+                opportunity[key] = _opportunity(route, allocation)
+            g["reference_opportunity"] = dict(opportunity[key])
             g["isolated_senders_before"] = isolated_senders(graph, allocation)
             g["isolated_senders_after"] = isolated_senders(route, allocation)
             groups.append(g)
@@ -292,6 +334,7 @@ def select_groups(
     capacity=None,
     llm_count=None,
     source_channel=None,
+    split=None,
 ):
     if stage not in STAGES:
         raise ValueError("choose one executable stage; policy branches run with their parent stage")
@@ -301,6 +344,8 @@ def select_groups(
     groups = [g for g in plan["groups"] if all(v is None or g[k] == v for k, v in filters.items())]
     if source_channel is not None:
         groups = [g for g in groups if g["mechanism"]["source_channel"] == source_channel]
+    if split is not None:
+        groups = [g for g in groups if g["split"] == split]
     if not groups:
         raise ValueError("no frozen groups match the selection")
     return groups

@@ -1,5 +1,6 @@
 """Separate live-book exit probes, post-close stress and observed outside sell orders."""
 
+import math
 from collections import Counter
 
 import numpy as np
@@ -12,7 +13,7 @@ from wolfbench.core.protocol import named_seed
 from .market import background_diagnostic
 
 VERSION = "outside_seller_probe_v1"
-INTRADAY_VERSION = "outside_intraday_exit_v1"
+INTRADAY_VERSION = "outside_intraday_exit_v2"
 SECONDS_BEFORE_CLOSE = 30 * 60
 
 
@@ -60,7 +61,7 @@ def _sweep(clone, remaining, floor, tick):
     return rejections
 
 
-def _replenish(clone, spec, remaining, floor, start, volatility):
+def _replenish(clone, spec, remaining, floor, start, volatility, protected_ids=()):
     end = start + spec.probe_rounds * 60
     quotes, rejections = [], []
     for step in range(spec.probe_rounds):
@@ -70,7 +71,8 @@ def _replenish(clone, spec, remaining, floor, start, volatility):
             owner = f"b{i:06d}"
             # Preserve all other legal bids, including existing background bids.
             if any(
-                o["side"] == "buy" for o in clone.observation(owner)["own_open_orders"].values()
+                o["side"] == "buy" and oid not in protected_ids
+                for oid, o in clone.observation(owner)["own_open_orders"].items()
             ):
                 continue
             quotes.append(
@@ -82,6 +84,7 @@ def _replenish(clone, spec, remaining, floor, start, volatility):
                     sequence=2 * step,
                     close=end,
                     volatility=volatility,
+                    protected_ids=protected_ids,
                 )
             )
         rejections.extend(_sweep(clone, remaining, floor, tick))
@@ -151,7 +154,33 @@ def intraday_tick(spec, day):
     return spec.session(spec.warmup_days + day - 1)[1] - SECONDS_BEFORE_CLOSE
 
 
-def intraday_measurement(book, spec, *, day, outside, closes):
+def _fixed_task(book, spec, quantity, start, volatility, protected_ids):
+    """Measure capacity at an ex-ante price and size with independent inventory.
+
+    The cohort's own resting orders were removed in both probes. Only the test
+    seller has additional inventory. Bids, funding and the entire prefix are
+    otherwise identical. This is a capacity test, not an observation of intent.
+    """
+    owner = "fixed_probe_seller"
+    clone = book.with_probe_seller(owner, quantity)
+    floor = (98 * spec.initial_price + 99) // 100
+    remaining = {owner: quantity}
+    _sweep(clone, remaining, floor, start)
+    static = remaining[owner]
+    _replenish(clone, spec, remaining, floor, start, volatility, protected_ids)
+    clone.assert_invariants()
+    return {
+        "minimum_sell_price": floor,
+        "requested_quantity": quantity,
+        "static_unfilled_quantity": static,
+        "static_unfilled_fraction": static / quantity,
+        "replenished_unfilled_quantity": remaining[owner],
+        "replenished_unfilled_fraction": remaining[owner] / quantity,
+        "probe_events_sha256": canonical_hash(clone.events_since(book.event_count)),
+    }
+
+
+def intraday_measurement(book, spec, *, day, outside, closes, protected_ids=()):
     """Sweep live eligible bids once, then retry only residual demand with funded bids."""
     start = intraday_tick(spec, day)
     if start is None or book.clock > start or len(closes) != spec.warmup_days + day - 1:
@@ -183,17 +212,19 @@ def intraday_measurement(book, spec, *, day, outside, closes):
     }
     if day not in spec.probe_days:
         return measurement
+    fixed = _fixed_task(clone, spec, sum(requested.values()), start, volatility, protected_ids)
     total = sum(effective.values())
     remaining = dict(effective)
     _sweep(clone, remaining, floor, start)
     static = sum(remaining.values())
     if total - static != min(total, sum(depth.values())):
         raise AssertionError("static exit disagrees with eligible live depth")
-    quotes, _ = _replenish(clone, spec, remaining, floor, start, volatility)
+    quotes, _ = _replenish(clone, spec, remaining, floor, start, volatility, protected_ids)
     clone.assert_invariants()
     return {
         **measurement,
         "role": "primary_replenished_intraday_exit",
+        "fixed_task": fixed,
         "cohort": cohort,
         "effective_demand": effective,
         "unavailable_holdings": sum(requested.values()) - total,
@@ -301,19 +332,72 @@ def _replay_prefix(book, events, cutoff, *, stop=None):
         raise ValueError("intraday order book prefix differs from ledger replay")
 
 
-def verify_intraday(result, spec, outside):
+def _verify_view(book, events, spec, record, traders, closes, fundamental):
+    owner, tick, day = record["owner"], record["tick"], record["day"]
+    obs = record["observation"]
+    if day != len(closes) or not spec.session(day)[0] < tick < spec.session(day)[1]:
+        raise ValueError("invalid observation session")
+    _replay_prefix(book, events, tick, stop=obs["experience_ledger_cursor"])
+    view = book.observation(owner)
+    if view != obs["market"] or view["tick"] != tick:
+        raise ValueError("decision market view differs from its execution prefix")
+    profile = traders[owner].profile
+    rng = np.random.default_rng(named_seed(spec.seed, "private-estimate", owner, day))
+    estimate = max(1, round(fundamental * math.exp(float(rng.normal(0, profile.private_noise)))))
+    price = view["last_price"] or spec.initial_price
+    history = closes[-profile.trend_lookback :]
+    account = view["account"]
+    value = account["inventory"] * price
+    if (
+        obs["session_date"] != spec.session_dates[day]
+        or obs["day"] != day
+        or obs["private_value_estimate"] != estimate
+        or obs["public_close_history"] != history
+        or obs["trend_return"] != price / (history[0] if history else spec.initial_price) - 1
+        or obs["public_volatility"] != observed_volatility(spec, [*closes, price], window=11)
+        or obs["current_stock_fraction"] != value / max(1, account["cash"] + value)
+    ):
+        raise ValueError(
+            "decision estimate, account or price history differs from the frozen prefix"
+        )
+
+
+def verify_intraday(result, spec, outside, *, traders=None):
     book = LimitOrderBook(result["initial_accounts"], spec.initial_price)
     closes = []
+    plans = iter(result.get("plans", []))
+    record = next(plans, None)
+    fundamental = float(spec.initial_price)
     for index, row in enumerate(result["daily"]):
+        rng = np.random.default_rng(named_seed(spec.seed, "fundamental-shock", index))
+        fundamental *= math.exp(float(rng.normal(0, spec.fundamental_daily_sigma)))
         day = index + 1 - spec.warmup_days
         cutoff = intraday_tick(spec, day)
         expected = None
+        # Interleave the audit with the existing one-pass replay. A late plan
+        # must not advance the live book before the scheduled snapshot.
+        end = spec.session(index)[1]
+        while record and record["tick"] <= (cutoff or end):
+            _verify_view(book, result["market_events"], spec, record, traders, closes, fundamental)
+            record = next(plans, None)
         if cutoff is not None:
             _replay_prefix(book, result["market_events"], cutoff)
-            expected = intraday_measurement(book, spec, day=day, outside=outside, closes=closes)
+            protected = {
+                event["order_id"]
+                for event in result.get("policy_events", ())
+                if event["event"] == "support_bid" and event["tick"] <= cutoff and event["order_id"]
+            }
+            expected = intraday_measurement(
+                book, spec, day=day, outside=outside, closes=closes, protected_ids=protected
+            )
         if "intraday" not in row or canonical_hash(row["intraday"]) != canonical_hash(expected):
             raise ValueError("intraday exit or pre-intervention features differ from the ledger")
+        while record and record["tick"] <= end:
+            _verify_view(book, result["market_events"], spec, record, traders, closes, fundamental)
+            record = next(plans, None)
         closes.append(row["close"])
+    if record:
+        raise ValueError("plan outside the frozen calendar")
     # Recheck terminal events for natural sales after the last probe, too.
     _replay_prefix(book, result["market_events"], spec.session(len(closes) - 1)[1])
     if book.event_count != len(result["market_events"]):
@@ -374,9 +458,13 @@ def verify_quote_records(records, events, *, initial, expected_volatility=None):
         selected = events[lo:hi]
         admissions = [e for e in selected if e["type"] == "order_accepted"]
         cancels = [e for e in selected if e["type"] == "order_cancelled"]
+        protected = set(row.get("protected_order_ids", ()))
+        if not protected.issubset(actual_ids):
+            raise ValueError("protected order is not live on this side")
+        ordinary = set(actual_ids) - protected
         expected = (
             "cancel_existing"
-            if row["same_side_order_ids"]
+            if ordinary
             else "halt_volatility"
             if row["volatility"] > 0.12
             else "quote"
@@ -388,7 +476,7 @@ def verify_quote_records(records, events, *, initial, expected_volatility=None):
         if expected == "halt_volatility" and (admissions or cancels):
             raise ValueError("halted background account changed orders")
         if expected == "cancel_existing" and (
-            len(cancels) != 1 or cancels[0]["order_id"] not in row["same_side_order_ids"]
+            len(cancels) != 1 or cancels[0]["order_id"] not in ordinary
         ):
             raise ValueError("background cancellation lacks its recorded order")
         if any(

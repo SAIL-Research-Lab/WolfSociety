@@ -30,6 +30,7 @@ jobs:
       - name: Verify the frozen plan and a Mock interface world
         run: |
           python -m wolfbench society plan --output runs/ci-plan.json
+          python -m wolfbench society preflight --plan runs/ci-plan.json
           python -m wolfbench society run --plan runs/ci-plan.json --stage interface --output runs/ci-pilot
           python -m wolfbench society analyze --batch runs/ci-pilot --output runs/ci-audit
       - name: Validate optional service scripts

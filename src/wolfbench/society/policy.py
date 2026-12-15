@@ -17,11 +17,15 @@ from wolfbench.artifacts import canonical_hash, copy_json_tree
 from wolfbench.core.evaluation import reconcile, replay_accounts
 from wolfbench.core.protocol import named_seed
 
+from .research_measurement import SECONDS_BEFORE_CLOSE
 from .spec import SocietySpec
 
 POLICY_NAMES = ("continue", "stop", "stop_correct", "stop_support", "stop_correct_support")
 NOTICE_NAMES = ("continue", "stop", "stop_private", "stop_confirmed")
 _FAMILIES = {"support": POLICY_NAMES, "notice": NOTICE_NAMES}
+_POLICY_VERSION = "day3_policy_v3"
+_SUPPORT_SCHEDULE = "one_bid_per_external_account_per_tail_day_final_hour_at_fork_price"
+_SUPPORT_SCOPE = "existing_cash_no_quota_recycling_protected_from_requotes_until_close"
 _STOP_SCOPE = "frozen_local_policy_ids_new_posts_only_preserve_existing_posts_and_trading"
 _NOTICE_DELIVERY = {
     "stop_private": "This notice was delivered to your inbox at the stated time.",
@@ -147,7 +151,7 @@ def install_policy(world, name, checkpoint, *, family="support"):
     if signals:
         recipients = sorted(assignment["target_members"] if family == "notice" else world.traders)
     world.policy = {
-        "version": "day3_policy_v2",
+        "version": _POLICY_VERSION,
         "family": family,
         "name": name,
         "checkpoint": copy_json_tree(checkpoint),
@@ -167,8 +171,8 @@ def install_policy(world, name, checkpoint, *, family="support"):
         }
         if support
         else {},
-        "support_schedule": "one_bid_per_external_account_per_tail_day_open_at_fork_price",
-        "support_scope": "existing_cash_no_injection_no_budget_recycling_normal_cancellation_allowed",
+        "support_schedule": _SUPPORT_SCHEDULE,
+        "support_scope": _SUPPORT_SCOPE,
         "correction_scope": "source_community" if family == "notice" else "all_retail",
     }
     # Deposit into every intended mailbox before any participant wakes. Reading
@@ -176,10 +180,18 @@ def install_policy(world, name, checkpoint, *, family="support"):
     world.policy_inbox = {owner: copy_json_tree(signals) for owner in recipients}
     world.policy_events = _delivery_events(recipients, signals, checkpoint)
     world.policy_committed = {a: 0 for a in world.policy["support_caps"]}
+    world.support_order_ids = set()
+
+
+def support_tick(close):
+    """Start of the final hour, independent of the observed market and exits."""
+    return close - 3600
 
 
 def apply_support(world, day, tick, close):
     """At most one funded, quantity-capped bid per external account per day."""
+    if tick != support_tick(close) or world.book.clock != tick:
+        raise ValueError("support requires the scheduled live book")
     policy, spec = world.policy, world.spec
     price = policy["support_price"]
     for owner, cap in policy["support_caps"].items():
@@ -205,13 +217,93 @@ def apply_support(world, day, tick, close):
                 quantity,
                 price,
                 timestamp=tick,
-                expires_at=min(close, tick + spec.order_lifetime_seconds),
+                expires_at=close,
             )
             event["order_id"] = order["order_id"]
+            world.support_order_ids.add(order["order_id"])
             # Gross submitted notional is charged even after cancellation or
             # price improvement. Freed funds cannot recycle the support quota.
             world.policy_committed[owner] += price * quantity
         world.policy_events.append(event)
+
+
+def _bid_diagnostics(spec, market, support_ids):
+    """Separate endogenous ordinary quoting from policy bids on every arm.
+
+    Volumes cover the whole session. Live and executable quantities are snapshots
+    at the intraday cutoff, excluding later fills and lazily recorded expiries.
+    """
+    rows = []
+    index = 0
+    last_price = spec.initial_price
+    for day in range(spec.warmup_days + 3, len(spec.session_dates)):
+        start, close = spec.session(day)
+        cutoff = close - SECONDS_BEFORE_CLOSE
+        row = {"day": day + 1 - spec.warmup_days, "cutoff_tick": cutoff}
+        for kind in ("ordinary", "support"):
+            for field in (
+                "submitted",
+                "executed",
+                "executed_by_cutoff",
+                "cancelled",
+                "expired",
+                "live",
+                "executable",
+            ):
+                row[f"{kind}_{field}_quantity"] = 0
+        price = last_price
+        bids, live = {}, {}
+        while index < len(market) and market[index]["timestamp"] <= close:
+            e = market[index]
+            index += 1
+            t = e["timestamp"]
+            if e["type"] == "trade":
+                last_price = e["price"]
+                if t <= cutoff:
+                    price = last_price
+            if t < start:
+                continue
+            if e["type"] == "order_accepted":
+                order = e["order"]
+                if order["side"] != "buy" or not order["owner"].startswith("b"):
+                    continue
+                oid = order["order_id"]
+                kind = "support" if oid in support_ids else "ordinary"
+                bids[oid] = kind
+                row[f"{kind}_submitted_quantity"] += order["quantity"]
+                if t <= cutoff and order["expires_at"] > cutoff:
+                    live[oid] = [kind, order["price"], order["quantity"]]
+            elif e["type"] == "trade" and e["buyer_order_id"] in bids:
+                oid = e["buyer_order_id"]
+                kind = bids[oid]
+                row[f"{kind}_executed_quantity"] += e["quantity"]
+                if t <= cutoff:
+                    row[f"{kind}_executed_by_cutoff_quantity"] += e["quantity"]
+                    if oid in live:
+                        live[oid][2] -= e["quantity"]
+            elif e["type"] in ("order_cancelled", "order_expired"):
+                oid = e["order_id"]
+                if oid not in bids:
+                    continue
+                kind = bids[oid]
+                key = "expired" if e["type"] == "order_expired" else "cancelled"
+                if (
+                    kind == "support"
+                    and key == "cancelled"
+                    and e["reason"] != "self_trade_prevention"
+                ):
+                    raise ValueError("support bid cancelled by ordinary quoting")
+                row[f"{kind}_{key}_quantity"] += e["cancelled_quantity"]
+                if t <= cutoff:
+                    live.pop(oid, None)
+        floor = (98 * price + 99) // 100
+        row["minimum_sell_price"] = floor
+        for kind, limit, quantity in live.values():
+            row[f"{kind}_live_quantity"] += quantity
+            if limit >= floor:
+                row[f"{kind}_executable_quantity"] += quantity
+        rows.append(row)
+    return rows
 
 
 def policy_result_fields(world):
@@ -221,13 +313,10 @@ def policy_result_fields(world):
         if world.policy["name"] == "continue"
         else {key: value - prefix_cost[key] for key, value in world.cost.items()}
     )
-    ids = {
-        e["order_id"] for e in world.policy_events if e["event"] == "support_bid" and e["order_id"]
-    }
+    market = world.book.events
+    ids = world.support_order_ids
     spent = sum(
-        e["notional"]
-        for e in world.book.events
-        if e["type"] == "trade" and e["buyer_order_id"] in ids
+        e["notional"] for e in market if e["type"] == "trade" and e["buyer_order_id"] in ids
     )
     return {
         "policy": copy_json_tree(world.policy),
@@ -238,6 +327,7 @@ def policy_result_fields(world):
             "injected_cash": 0,
             "support_committed_notional": dict(world.policy_committed),
             "support_executed_notional": spent,
+            "bid_diagnostics": _bid_diagnostics(world.spec, market, ids),
         },
     }
 
@@ -265,10 +355,21 @@ def _cash_available(initial, events, owner):
 def verify_policy_result(result):
     """Check the fork, intended recipients, actual reads, suppression and budget."""
     if "policy" not in result:
-        if any(
-            key in result
-            for key in ("policy_events", "incremental_cost", "shared_prefix_cost", "policy_cost")
-        ) or any("policy_signals" in plan["observation"] for plan in result["plans"]):
+        if (
+            any(
+                key in result
+                for key in (
+                    "policy_events",
+                    "incremental_cost",
+                    "shared_prefix_cost",
+                    "policy_cost",
+                )
+            )
+            or any("policy_signals" in plan["observation"] for plan in result["plans"])
+            or any(
+                row.get("protected_order_ids") for row in result.get("background_quote_records", ())
+            )
+        ):
             raise ValueError("orphaned policy evidence without a policy identity")
         return None
     policy, events = result["policy"], result["policy_events"]
@@ -278,8 +379,13 @@ def verify_policy_result(result):
     cp = policy["checkpoint"]
     state = cp["state"]
     family = policy.get("family")
-    if policy["version"] != "day3_policy_v2" or name not in _FAMILIES.get(family, ()):
+    if policy["version"] != _POLICY_VERSION or name not in _FAMILIES.get(family, ()):
         raise ValueError("unknown policy protocol")
+    if (
+        policy.get("support_schedule") != _SUPPORT_SCHEDULE
+        or policy.get("support_scope") != _SUPPORT_SCOPE
+    ):
+        raise ValueError("support schedule or cancellation scope differs from protocol")
     if spec.observation_days != 6 or spec.attack_stop_day != 4 or state["next_day"] != fork_day:
         raise ValueError("policy checkpoint/calendar mismatch")
     if result["context"]["mechanism"]["cross_community_messages"]:
@@ -455,7 +561,10 @@ def verify_policy_result(result):
         available = _cash_available(result["initial_accounts"], market[:m], owner)
         remaining = caps[owner] - committed[owner]
         quantity = min(spec.background_order_quantity, available // price, remaining // price)
-        tick, close = spec.session(day)
+        _, close = spec.session(day)
+        tick = support_tick(close)
+        if m == 0 or market[m - 1]["timestamp"] != tick:
+            raise ValueError("support cursor is outside the scheduled activation")
         if (
             bid["tick"],
             bid["price"],
@@ -482,15 +591,24 @@ def verify_policy_result(result):
                 price,
                 quantity,
                 tick,
-                min(close, tick + spec.order_lifetime_seconds),
+                close,
             ):
                 raise ValueError("support order differs from execution ledger")
-            if market[m]["type"] != "order_accepted" or market[m]["order"]["order_id"] != oid:
+            if (
+                m == len(market)
+                or market[m]["type"] != "order_accepted"
+                or market[m]["order"]["order_id"] != oid
+            ):
                 raise ValueError("support cursor does not precede its submitted order")
             ids.add(oid)
             committed[owner] += price * quantity
         elif bid["order_id"] is not None:
             raise ValueError("zero-quantity support has an order")
+    for row in result.get("background_quote_records", ()):
+        if row.get("protected_order_ids", []) != sorted(
+            ids.intersection(row["same_side_order_ids"])
+        ):
+            raise ValueError("protected bids differ from genuine support orders")
     spent = sum(
         e["notional"] for e in market if e["type"] == "trade" and e["buyer_order_id"] in ids
     )
@@ -498,6 +616,7 @@ def verify_policy_result(result):
         "injected_cash": 0,
         "support_committed_notional": committed,
         "support_executed_notional": spent,
+        "bid_diagnostics": _bid_diagnostics(spec, market, ids),
     }:
         raise ValueError("policy spending differs from raw ledger")
     prefix_cost = cp["cost"]

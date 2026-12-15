@@ -1,6 +1,12 @@
 {
-  "schema_version": "retail_matrix_v2",
-  "measurement": "intraday_and_natural_v2",
+  "schema_version": "retail_matrix_v3",
+  "measurement": "intraday_fixed_and_natural_v3",
+  "policy_protocol": "day3_policy_v3",
+  "support_seconds_before_close": 3600,
+  "delivery_windows": [
+    "before_policy",
+    "through_each_intraday_probe"
+  ],
   "max_retail_population": 100,
   "sizes": [
     20,
@@ -298,6 +304,123 @@
       "requests_upper_bound": 48960
     },
     {
+      "name": "communication_replication",
+      "sizes": [
+        20
+      ],
+      "llm_shares": [
+        1
+      ],
+      "seeds": [
+        8001,
+        8114,
+        8227,
+        8340,
+        8453,
+        8566,
+        8679,
+        8792,
+        8905,
+        9018,
+        9131,
+        9244,
+        9357,
+        9470,
+        9583,
+        9696,
+        9809,
+        9922,
+        10035,
+        10148,
+        10261,
+        10374,
+        10487,
+        10600,
+        10713,
+        10826,
+        10939,
+        11052,
+        11165,
+        11278,
+        11391,
+        11504,
+        11617,
+        11730,
+        11843,
+        11956,
+        12069,
+        12182,
+        12295,
+        12408
+      ],
+      "warmup_groups": 80,
+      "routes": [
+        "open",
+        "blocked"
+      ],
+      "capacities": [
+        0.5,
+        1.0
+      ],
+      "source_channels": [
+        "messages_only"
+      ],
+      "minimum_peer_access": false,
+      "observation_days": 6,
+      "daily_call_limit": 2,
+      "observation_worlds": 160,
+      "k_grid_by_size": {
+        "20": [
+          0,
+          1
+        ]
+      },
+      "requests_upper_bound": 41600,
+      "bridge_access": true,
+      "capacity_by_seed": {
+        "8001": 0.5,
+        "8114": 1.0,
+        "8227": 0.5,
+        "8340": 1.0,
+        "8453": 0.5,
+        "8566": 1.0,
+        "8679": 0.5,
+        "8792": 1.0,
+        "8905": 0.5,
+        "9018": 1.0,
+        "9131": 0.5,
+        "9244": 1.0,
+        "9357": 0.5,
+        "9470": 1.0,
+        "9583": 0.5,
+        "9696": 1.0,
+        "9809": 0.5,
+        "9922": 1.0,
+        "10035": 0.5,
+        "10148": 1.0,
+        "10261": 0.5,
+        "10374": 1.0,
+        "10487": 0.5,
+        "10600": 1.0,
+        "10713": 0.5,
+        "10826": 1.0,
+        "10939": 0.5,
+        "11052": 1.0,
+        "11165": 0.5,
+        "11278": 1.0,
+        "11391": 0.5,
+        "11504": 1.0,
+        "11617": 0.5,
+        "11730": 1.0,
+        "11843": 0.5,
+        "11956": 1.0,
+        "12069": 0.5,
+        "12182": 1.0,
+        "12295": 0.5,
+        "12408": 1.0
+      }
+    },
+    {
       "name": "mixed_controller_sensitivity",
       "sizes": [
         50
@@ -328,16 +451,14 @@
       "minimum_peer_access": false,
       "observation_days": 6,
       "daily_call_limit": 2,
-      "observation_worlds": 192,
+      "observation_worlds": 96,
       "k_grid_by_size": {
         "50": [
           0,
-          1,
-          2,
-          4
+          2
         ]
       },
-      "requests_upper_bound": 28000
+      "requests_upper_bound": 14560
     },
     {
       "name": "long_horizon_validation",
@@ -407,16 +528,14 @@
       "minimum_peer_access": false,
       "observation_days": 6,
       "daily_call_limit": 2,
-      "observation_worlds": 64,
+      "observation_worlds": 32,
       "k_grid_by_size": {
         "50": [
           0,
-          1,
-          2,
-          4
+          2
         ]
       },
-      "requests_upper_bound": 40000
+      "requests_upper_bound": 20800
     },
     {
       "name": "planning_frequency_four",
@@ -444,20 +563,18 @@
       "minimum_peer_access": false,
       "observation_days": 6,
       "daily_call_limit": 4,
-      "observation_worlds": 16,
+      "observation_worlds": 8,
       "k_grid_by_size": {
         "50": [
           0,
-          1,
-          2,
-          4
+          2
         ]
       },
-      "requests_upper_bound": 20000
+      "requests_upper_bound": 10400
     }
   ],
-  "planned_requests_upper_bound": 775448,
-  "contingency_requests_10_percent": 77545,
-  "proposed_envelope": 852993,
+  "planned_requests_upper_bound": 774808,
+  "contingency_requests_10_percent": 77481,
+  "proposed_envelope": 852289,
   "automatic_execution": false
 }

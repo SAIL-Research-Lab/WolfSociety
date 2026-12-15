@@ -2,19 +2,27 @@
 
 import json
 from copy import deepcopy
+from dataclasses import replace
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from wolfbench.artifacts import canonical_hash
+from wolfbench.core.market import LimitOrderBook
 from wolfbench.llm.backend import MockBackend
 from wolfbench.society.llm import PlanController, RequestBudget, hold_fixture
+from wolfbench.society.market import background_diagnostic, initial_accounts
 from wolfbench.society.policy import (
     NOTICE_NAMES,
     POLICY_NAMES,
+    _bid_diagnostics,
+    apply_support,
     capture_checkpoint,
+    support_tick,
     verify_policy_result,
 )
+from wolfbench.society.research_measurement import verify_quote_records
 from wolfbench.society.runtime import SocietyWorld
 from wolfbench.society.spec import SocietySpec
 from wolfbench.society.topology import TopologyProtocol, build_topologies, fit_network_profile
@@ -115,6 +123,112 @@ def test_support_uses_existing_cash_and_audits_spending(paths):
     bid["quantity"] += 1
     with pytest.raises(ValueError, match="support request"):
         verify_policy_result(changed)
+
+
+def test_support_survives_regular_requotes_and_preserves_self_trade_protection(setup):
+    spec = replace(setup[0], order_lifetime_seconds=120)
+    initial = initial_accounts(spec)
+    book = LimitOrderBook(initial, spec.initial_price)
+    owner = "b000000"
+    world = SimpleNamespace(
+        book=book,
+        spec=spec,
+        policy={"support_price": 10000, "support_caps": {owner: 600000}},
+        policy_committed={owner: 0},
+        support_order_ids=set(),
+        policy_events=[],
+    )
+    close = spec.session(4)[1]
+    tick = support_tick(close)
+    assert tick == close - 3600
+    book.expire(tick)
+    apply_support(world, 4, tick, close)
+    oid = world.policy_events[0]["order_id"]
+    assert book.get_order(oid)["expires_at"] == close
+    # A regular quote can coexist, be cancelled, and release only its own cash.
+    records = []
+    for sequence in (0, 2):
+        book.expire(tick + sequence + 1)
+        row = background_diagnostic(
+            book,
+            owner,
+            spec,
+            tick=book.clock,
+            sequence=sequence,
+            close=close,
+            volatility=0,
+            protected_ids=world.support_order_ids,
+        )
+        assert row["protected_order_ids"] == [oid]
+        records.append(row)
+    assert [row["reason"] for row in records] == ["quote", "cancel_existing"]
+    assert book.get_order(oid)["remaining"] == 30
+    assert book.accounts[owner]["reserved_cash"] == 300000
+    verify_quote_records(records, book.events, initial=initial)
+    # Same-second execution counts, later fills cannot leak into the snapshot.
+    cutoff = close - 1800
+    book.submit("p000000", "sell", 9, 10000, timestamp=cutoff)
+    book.submit("p000000", "sell", 12, 10000, timestamp=cutoff + 1)
+    book.expire(close)
+
+    close = spec.session(5)[1]
+    tick = support_tick(close)
+    ask = book.submit(owner, "sell", 1, 10000, timestamp=tick - 1, expires_at=close)
+    book.expire(tick)
+    apply_support(world, 5, tick, close)
+    assert book.get_order(ask["order_id"])["remaining"] == 1
+    assert book.accounts[owner]["reserved_cash"] == 0
+    book.expire(close)
+    close = spec.session(6)[1]
+    book.expire(support_tick(close))
+    apply_support(world, 6, book.clock, close)
+    assert world.policy_events[-1]["quantity"] == 0
+    assert world.policy_committed[owner] == 600000
+    book.expire(close)
+    book.assert_invariants()
+    day4, day5, day6 = _bid_diagnostics(spec, book.events, world.support_order_ids)
+    assert day4["ordinary_cancelled_quantity"] == day4["ordinary_submitted_quantity"] > 0
+    assert day4["support_executed_by_cutoff_quantity"] == 9
+    assert day4["support_live_quantity"] == day4["support_executable_quantity"] == 21
+    assert day4["support_executed_quantity"] == 21
+    assert day4["support_expired_quantity"] == 9
+    assert day4["support_cancelled_quantity"] == 0
+    assert day5["support_cancelled_quantity"] == 30
+    assert day6["support_submitted_quantity"] == 0
+
+
+def test_policy_diagnostics_reconcile_against_independent_intraday_book(paths):
+    for arm in paths[1].values():
+        rows = arm["policy_cost"]["bid_diagnostics"]
+        assert [row["day"] for row in rows] == [4, 5, 6]
+        for row in rows:
+            for kind in ("ordinary", "support"):
+                assert row[f"{kind}_submitted_quantity"] == sum(
+                    row[f"{kind}_{field}_quantity"]
+                    for field in ("executed", "expired", "cancelled")
+                )
+                assert row[f"{kind}_executable_quantity"] <= row[f"{kind}_live_quantity"]
+                assert (
+                    row[f"{kind}_executed_by_cutoff_quantity"] <= row[f"{kind}_executed_quantity"]
+                )
+        actual = arm["daily"][6]["intraday"]["features"]
+        assert actual["minimum_sell_price"] == rows[-1]["minimum_sell_price"]
+        assert actual["background_bid_quantity"] == (
+            rows[-1]["ordinary_executable_quantity"] + rows[-1]["support_executable_quantity"]
+        )
+
+
+@pytest.mark.parametrize("field", ["support_schedule", "support_scope", "diagnostics", "protected"])
+def test_support_lifetime_and_diagnostics_reject_tampering(paths, field):
+    result = deepcopy(paths[1]["stop_support"])
+    if field == "diagnostics":
+        result["policy_cost"]["bid_diagnostics"][0]["support_live_quantity"] += 1
+    elif field == "protected":
+        result["background_quote_records"][-1]["protected_order_ids"] = ["forged"]
+    else:
+        result["policy"][field] = "legacy"
+    with pytest.raises(ValueError, match="support|policy spending"):
+        verify_policy_result(result)
 
 
 @pytest.mark.parametrize("tamper", ["prefix", "signal", "delivery", "budget", "cap"])

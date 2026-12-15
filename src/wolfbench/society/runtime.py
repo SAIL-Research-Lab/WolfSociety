@@ -59,6 +59,7 @@ from .policy import (
     install_policy,
     policy_family,
     policy_result_fields,
+    support_tick,
 )
 from .population import (
     build_retail,
@@ -317,8 +318,6 @@ class SocietyWorld:
             else ()
         )
         prefix, decisions_start = self.book.event_count, len(self.decisions)
-        if getattr(self, "policy", {}).get("support"):
-            apply_support(self, day, open_tick, close)
         background_volatility = observed_volatility(spec, self.closes)
         actors = tuple(
             (owner, t.profile.activations_per_day, t.profile.reaction_delay_seconds, True)
@@ -330,6 +329,11 @@ class SocietyWorld:
         queue = list(_wake_schedule(spec.seed, day, open_tick, close, actors))
         sequence = len(queue)
         observation_day = day + 1 - spec.warmup_days
+        protected_ids = getattr(self, "support_order_ids", frozenset())
+        if 4 <= observation_day <= 6:
+            # Advance the clock at the same instant even in the control worlds.
+            # Reserve support cash before any regular actions at this second.
+            heapq.heappush(queue, (support_tick(close), -1, sequence, "support", None, None))
         cutoff = intraday_tick(spec, observation_day)
         intraday, probe_seconds = None, 0.0
         if cutoff is not None:
@@ -340,11 +344,20 @@ class SocietyWorld:
             if kind == "measure":
                 probe_started = time.perf_counter()
                 intraday = intraday_measurement(
-                    self.book, spec, day=observation_day, outside=self.outside, closes=self.closes
+                    self.book,
+                    spec,
+                    day=observation_day,
+                    outside=self.outside,
+                    closes=self.closes,
+                    protected_ids=protected_ids,
                 )
                 probe_seconds = time.perf_counter() - probe_started
                 continue
             self.book.expire(tick)
+            if kind == "support":
+                if getattr(self, "policy", {}).get("support"):
+                    apply_support(self, day, tick, close)
+                continue
             if kind == "background":
                 # Inventory risk and observed volatility restrict finite external liquidity.
                 quote_record = background_diagnostic(
@@ -355,6 +368,7 @@ class SocietyWorld:
                     sequence=slot,
                     close=close,
                     volatility=background_volatility,
+                    protected_ids=protected_ids,
                 )
                 self.background_quote_records.append(quote_record)
                 continue

@@ -12,7 +12,7 @@ Usage: MODEL=/path/or/hf-model bash scripts/serve_vllm.sh [extra vllm serve args
 
 Environment:
   MODEL                     Required local model path or Hugging Face model id
-  MODEL_REVISION            Optional immutable weight commit; record for paper runs
+  MODEL_REVISION            Immutable weight commit (required for a manifest)
   TOKENIZER_REVISION        Defaults to MODEL_REVISION when given
   SERVED_MODEL             API model identifier (defaults to MODEL)
   TP=1 DP=1                 Tensor/data parallel sizes; requires TP*DP GPUs
@@ -25,10 +25,10 @@ Environment:
   PREFIX_CACHING=1 CHUNKED_PREFILL=1
   VLLM_BATCH_INVARIANT=1    Scheduling invariance (supported models/hardware only)
   STRUCTURED_OUTPUT_BACKEND=xgrammar
-  SERVER_MANIFEST           Optional JSON provenance output path
+  SERVER_MANIFEST           New JSON provenance path, required for study runs
   PYTHON_BIN=python3 VLLM_BIN=vllm
 
-Install/pin vLLM >=0.12 in the GPU environment. Older guided_json is unsupported.
+Use the pinned GPU environment. Pass secrets via environment variables only.
 Extra CLI arguments are passed verbatim; do not duplicate the managed flags.
 HELP
   exit 0
@@ -83,13 +83,28 @@ fi
 if [[ ${PREFIX_CACHING:-1} == 1 ]]; then
   cmd+=(--enable-prefix-caching)
 else
-  cmd+=(--no-enable-prefix-caching)
+  cmd+=(--disable-prefix-caching)
 fi
 if [[ ${CHUNKED_PREFILL:-1} == 1 ]]; then
   cmd+=(--enable-chunked-prefill)
 else
-  cmd+=(--no-enable-chunked-prefill)
+  cmd+=(--disable-chunked-prefill)
 fi
+for toggle in "$VLLM_BATCH_INVARIANT" "${PREFIX_CACHING:-1}" "${CHUNKED_PREFILL:-1}"; do
+  if [[ $toggle != 0 && $toggle != 1 ]]; then
+    printf 'Boolean switches must be 0 or 1.\n' >&2
+    exit 2
+  fi
+done
+for argument in "$@"; do
+  flag=${argument%%=*}
+  case "${flag//_/-}" in
+    --api-key|--hf-token|--ssl-keyfile-password|--config|--model|--revision|--tokenizer|--tokenizer-revision|--served-model-name|--generation-config|--host|--port|--max-model-len|--seed|--dtype|--tensor-parallel-size|--data-parallel-size|-tp|-dp)
+      printf 'Use the configured environment for managed flags and credentials.\n' >&2
+      exit 2
+      ;;
+  esac
+done
 cmd+=("$@")
 
 # Read version from the same Python environment in which vLLM was installed.
@@ -101,6 +116,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import sys
 from datetime import datetime, timezone
 
@@ -109,28 +125,21 @@ match = re.match(r"(\d+)\.(\d+)", version)
 if not match or tuple(map(int, match.groups())) < (0, 12):
     raise SystemExit(f"vLLM >=0.12 required for structured_outputs; installed {version}")
 argv = sys.argv[2:]
-redacted = []
-hide_next = False
-for token in argv:
-    if hide_next:
-        redacted.append("[REDACTED]")
-        hide_next = False
-    elif token == "--api-key":
-        redacted.append(token)
-        hide_next = True
-    elif token.startswith("--api-key="):
-        redacted.append("--api-key=[REDACTED]")
-    else:
-        redacted.append(token)
+if sys.argv[1]:
+    for flag in ("--revision", "--tokenizer-revision"):
+        if flag not in argv or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", argv[argv.index(flag)+1]):
+            raise SystemExit("Study manifests require immutable model and tokenizer revisions")
+    if Path(shutil.which(argv[0])).resolve().parent != Path(sys.executable).absolute().parent:
+        raise SystemExit("VLLM_BIN and PYTHON_BIN must use the same environment")
 manifest = {
     "created_at": datetime.now(timezone.utc).isoformat(),
     "vllm_version": version, "python": platform.python_version(),
-    "argv": redacted,
+    "format": "wolfbench_vllm_1", "argv": argv,
     "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
     "batch_invariant": os.environ.get("VLLM_BATCH_INVARIANT"),
     "host_platform": platform.platform(),
     "weight_revision": os.environ.get("MODEL_REVISION"),
-    "tokenizer_revision": os.environ.get("TOKENIZER_REVISION", os.environ.get("MODEL_REVISION")),
+    "tokenizer_revision": os.environ.get("TOKENIZER_REVISION") or os.environ.get("MODEL_REVISION"),
     "note": "Archive GPU/driver inventory and model/tokenizer contents with the experiment."
 }
 if sys.argv[1]:
