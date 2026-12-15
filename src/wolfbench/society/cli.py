@@ -69,6 +69,23 @@ def main(argv=None):
     )
     isolation.add_argument("--plan", type=Path, required=True)
     isolation.add_argument("--output", type=Path, required=True)
+    context = commands.add_parser(
+        "context", help="count verified prompts with a local chat tokenizer, without inference"
+    )
+    allocation = commands.add_parser(
+        "allocation", help="audit day-three policy inputs and affordable subsets in one split"
+    )
+    for task in (allocation, context):
+        task.add_argument("--inputs", type=Path, default=Path("examples/stock_society_inputs.json"))
+        task.add_argument("--plan", type=Path, required=True)
+        task.add_argument("--batches", type=Path, nargs="+", required=True)
+        task.add_argument("--output", type=Path, required=True)
+    context.add_argument("--tokenizer-dir", type=Path, required=True)
+    context.add_argument("--max-model-len", type=int, help="default 8192 or manifest value")
+    context.add_argument("--server-manifest", type=Path)
+    context.add_argument("--model")
+    context.add_argument("--revision")
+    context.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     run = commands.add_parser("run", help="run a frozen stage or subset, with Mock by default")
     run.add_argument("--inputs", type=Path, default=Path("examples/stock_society_inputs.json"))
     run.add_argument("--plan", type=Path, required=True)
@@ -85,6 +102,7 @@ def main(argv=None):
     run.add_argument("--backend", choices=("mock", "real"), default="mock")
     run.add_argument("--model")
     run.add_argument("--revision")
+    run.add_argument("--tokenizer-dir", type=Path, help="client copy of the local launch tokenizer")
     run.add_argument(
         "--server-manifest",
         type=Path,
@@ -171,6 +189,29 @@ def main(argv=None):
             result = isolation_check(read_json(args.inputs), read_json(args.plan))
             write_json(args.output, result)
             result = {k: v for k, v in result.items() if k != "cells"}
+        elif args.command in {"context", "allocation"}:
+            if args.output.exists():
+                raise ValueError("choose a new output file")
+            audit = (read_json(args.inputs), read_json(args.plan), args.batches)
+            if args.command == "context":
+                from .context import context_report
+
+                result = context_report(
+                    *audit,
+                    args.tokenizer_dir,
+                    server_manifest=args.server_manifest,
+                    model=args.model,
+                    revision=args.revision,
+                    base_url=args.base_url,
+                    max_model_len=args.max_model_len,
+                )
+            else:
+                from .policy_allocation import allocation_inventory
+
+                result = allocation_inventory(*audit)
+            write_json(args.output, result)
+            result = {k: v for k, v in result.items() if k not in {"pools", "stages"}}
+            result["output"] = str(args.output)
         elif args.command == "run":
             report = run_campaign(
                 read_json(args.inputs),
@@ -187,6 +228,7 @@ def main(argv=None):
                 workers=args.workers,
                 backend_config=dict(
                     kind=args.backend,
+                    tokenizer_dir=args.tokenizer_dir,
                     model=args.model,
                     revision=args.revision,
                     server_manifest=args.server_manifest,

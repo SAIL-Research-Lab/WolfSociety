@@ -399,6 +399,18 @@ def test_notice_audit_rejects_relabeling_or_unearned_confirmation(confirmed_cont
         verify_policy_result(result)
 
 
+@pytest.mark.parametrize("field", ["available_cash", "last_price", "best_bid"])
+def test_policy_checkpoint_must_match_replayed_close(paths, field):
+    result = deepcopy(paths[1]["continue"])
+    cp = result["policy"]["checkpoint"]
+    book = cp["state"]["book"]
+    target = book["accounts"]["b000000"] if field == "available_cash" else book
+    target[field] = (target[field] or 0) + 1
+    cp["hash"] = canonical_hash({key: value for key, value in cp.items() if key != "hash"})
+    with pytest.raises(ValueError, match="checkpoint book"):
+        verify_result(result)
+
+
 @pytest.mark.parametrize("field", ["posts", "plans", "latent_fundamental"])
 def test_resigned_checkpoint_cannot_erase_old_state_or_invent_truth(paths, field):
     result = deepcopy(paths[1]["stop_correct"])

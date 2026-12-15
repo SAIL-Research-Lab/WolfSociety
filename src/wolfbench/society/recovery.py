@@ -17,6 +17,11 @@ from .runner import _analyze_batch, _batch_manifest
 
 def _verify_charges(db, root, backend, passed):
     """Match paid calls to the original ledger, not simply to an aggregate count."""
+    if (client := backend.get("simulation_client")) and any(
+        r["group"]["llm_count"] for r in passed
+    ):
+        if db is None or preflight.client_binding(db, client) != "matched":
+            raise ValueError("simulation client does not match the original ledger")
     for row in passed:
         g = row["group"]
         if not g["llm_count"]:

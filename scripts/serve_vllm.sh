@@ -11,7 +11,7 @@ if [[ ${1:-} == --help ]]; then
 Usage: MODEL=/path/or/hf-model bash scripts/serve_vllm.sh [extra vllm serve args]
 
 Environment:
-  MODEL                     Required local model path or Hugging Face model id
+  MODEL                     Local safetensors directory (hashed) or remote Hugging Face id
   MODEL_REVISION            Immutable weight commit (required for a manifest)
   TOKENIZER_REVISION        Defaults to MODEL_REVISION when given
   SERVED_MODEL             API model identifier (defaults to MODEL)
@@ -29,7 +29,8 @@ Environment:
   PYTHON_BIN=python3 VLLM_BIN=vllm
 
 Use the pinned GPU environment. Pass secrets via environment variables only.
-Extra CLI arguments are passed verbatim; do not duplicate the managed flags.
+Study manifests use only the settings above. Extra CLI arguments are for
+non-study launches only; do not duplicate the managed flags.
 HELP
   exit 0
 fi
@@ -42,7 +43,15 @@ DP=${DP:-1}
 HOST=${HOST:-127.0.0.1}
 PORT=${PORT:-8000}
 SERVED_MODEL=${SERVED_MODEL:-$MODEL}
+if [[ -n ${SERVER_MANIFEST:-} && -d "$MODEL" ]]; then
+  MODEL="$(cd "$MODEL" && pwd -P)"
+fi
 export VLLM_BATCH_INVARIANT=${VLLM_BATCH_INVARIANT:-1}
+
+if [[ -n ${SERVER_MANIFEST:-} && $# -ne 0 ]]; then
+  printf 'Study launches require managed settings only; no extra vLLM flags.\n' >&2
+  exit 2
+fi
 
 if ! command -v "$VLLM_BIN" >/dev/null; then
   printf 'vLLM executable not found: %s\n' "$VLLM_BIN" >&2
@@ -109,7 +118,7 @@ cmd+=("$@")
 
 # Read version from the same Python environment in which vLLM was installed.
 # Save exact argv without secrets. API authentication uses VLLM_API_KEY directly.
-"$PYTHON_BIN" - "${SERVER_MANIFEST:-}" "${cmd[@]}" <<'PY'
+WOLFBENCH_SRC="$(cd "$(dirname "$0")/../src" && pwd)" "$PYTHON_BIN" - "${SERVER_MANIFEST:-}" "${cmd[@]}" <<'PY'
 import importlib.metadata
 import json
 import os
@@ -126,6 +135,8 @@ if not match or tuple(map(int, match.groups())) < (0, 12):
     raise SystemExit(f"vLLM >=0.12 required for structured_outputs; installed {version}")
 argv = sys.argv[2:]
 if sys.argv[1]:
+    if not argv[2].strip() or argv[2].startswith("-"):
+        raise SystemExit("Study launch requires a model path or identifier")
     for flag in ("--revision", "--tokenizer-revision"):
         if flag not in argv or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", argv[argv.index(flag)+1]):
             raise SystemExit("Study manifests require immutable model and tokenizer revisions")
@@ -143,6 +154,13 @@ manifest = {
     "note": "Archive GPU/driver inventory and model/tokenizer contents with the experiment."
 }
 if sys.argv[1]:
+    model = Path(argv[2])
+    if model.is_dir():
+        sys.path.insert(0, os.environ["WOLFBENCH_SRC"])
+        from wolfbench.society.model_files import local_snapshot
+        manifest["local_snapshot"] = local_snapshot(argv[2])
+    elif model.is_absolute() or argv[2].startswith("."):
+        raise SystemExit("Local model directory is unavailable")
     path = Path(sys.argv[1])
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as stream:

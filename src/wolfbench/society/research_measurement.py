@@ -395,6 +395,11 @@ def verify_intraday(result, spec, outside, *, traders=None):
         while record and record["tick"] <= end:
             _verify_view(book, result["market_events"], spec, record, traders, closes, fundamental)
             record = next(plans, None)
+        if day == 3 and result.get("policy"):
+            _replay_prefix(book, result["market_events"], end)
+            saved = result["policy"]["checkpoint"]["state"]["book"]
+            if canonical_hash(book.snapshot()) != canonical_hash(saved):
+                raise ValueError("policy checkpoint book differs from day-three closing ledger")
         closes.append(row["close"])
     if record:
         raise ValueError("plan outside the frozen calendar")

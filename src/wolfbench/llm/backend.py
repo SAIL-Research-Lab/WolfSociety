@@ -239,11 +239,53 @@ def validate_server_manifest(path, *, model, revision, base_url):
     ):
         raise ValueError("invalid server launch command")
 
+    # Accept only settings issued by the study launcher. Passing extra CLI
+    # arguments (including aliases) can change the tokenizer, template or
+    # model after the declared revisions were supplied.
+    if not argv[2].strip() or argv[2].startswith("-"):
+        raise ValueError("invalid server model path")
+    settings = {
+        "--served-model-name",
+        "--host",
+        "--port",
+        "--tensor-parallel-size",
+        "--data-parallel-size",
+        "--max-model-len",
+        "--max-num-seqs",
+        "--gpu-memory-utilization",
+        "--dtype",
+        "--seed",
+        "--generation-config",
+        "--structured-outputs-config.backend",
+        "--max-num-batched-tokens",
+        "--revision",
+        "--tokenizer-revision",
+    }
+    switches = {
+        "--enable-request-id-headers",
+        "--enable-prefix-caching",
+        "--disable-prefix-caching",
+        "--enable-chunked-prefill",
+        "--disable-chunked-prefill",
+    }
+    flags = {}
+    tokens = iter(argv[3:])
+    for flag in tokens:
+        key = flag.replace("--disable-", "--enable-")
+        if key in flags or flag not in settings | switches:
+            raise ValueError("unexpected or duplicate server manifest argument")
+        if flag in switches:
+            flags[key] = flag.startswith("--enable-")
+        else:
+            arg = next(tokens, "")
+            if not arg.strip() or arg.startswith("-"):
+                raise ValueError("missing server manifest argument")
+            flags[flag] = arg
+
     def value(name):
-        matches = [i for i, token in enumerate(argv) if token.split("=", 1)[0] == name]
-        if len(matches) != 1 or argv[matches[0]] != name or matches[0] + 1 >= len(argv):
-            raise ValueError(f"missing or ambiguous server flag {name}")
-        return argv[matches[0] + 1]
+        if name not in flags:
+            raise ValueError(f"missing server flag {name}")
+        return flags[name]
 
     port = int(value("--port"))
     host = value("--host").lower()
@@ -257,6 +299,7 @@ def validate_server_manifest(path, *, model, revision, base_url):
         or url.query
         or url.fragment
         or url.path.rstrip("/") not in ("", "/v1")
+        or url.port == 0
         or (url.port or (443 if url.scheme == "https" else 80)) != port
         or (host not in {"::", "0.0.0.0", url.hostname} and not {host, url.hostname} <= local)
     ):
@@ -294,6 +337,15 @@ def validate_server_manifest(path, *, model, revision, base_url):
         "batch_invariant": batch == "1",
         "launch_sha256": _sha(_canonical(launch)),
     }
+    if Path(argv[2]).is_absolute():
+        from wolfbench.society.model_files import snapshot_identity
+
+        try:
+            identity.update(snapshot_identity(data["local_snapshot"]))
+        except (KeyError, TypeError) as exc:
+            raise ValueError("missing local model inventory in server manifest") from exc
+    elif "local_snapshot" in data:
+        raise ValueError("local model inventory requires an absolute snapshot path")
     return {
         "identity": identity,
         "identity_sha256": _sha(_canonical(identity)),

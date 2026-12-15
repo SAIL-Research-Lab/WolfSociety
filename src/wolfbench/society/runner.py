@@ -36,9 +36,11 @@ from .inference import replication_summary
 from .interventions import Mechanism
 from .llm import (
     LEGACY_REQUEST_LIMIT,
+    OUTPUT_TOKENS,
     RESEARCH_REQUEST_LIMIT,
     PlanController,
     RequestBudget,
+    check_usage,
     hold_fixture,
     order_aliases,
     plan_request,
@@ -53,6 +55,7 @@ from .matrix import (
     research_bundle,
     select_groups,
 )
+from .preflight import client_binding, client_identity
 from .runtime import SocietyWorld
 from .topology import build_topologies
 from .validation import (
@@ -113,13 +116,13 @@ def _backend(config, audit_path=None):
         retries=0,
         concurrency=1,
         temperature=0,
-        max_tokens=1536,
+        max_tokens=OUTPUT_TOKENS,
         **audit,
     )
 
 
 @contextmanager
-def _controller(group, config, audit_path):
+def _controller(group, config, audit_path, prompt_counter):
     if not group["llm_count"]:
         yield None
         return
@@ -135,11 +138,12 @@ def _controller(group, config, audit_path):
             budget,
             decision_protocol=group["decision_protocol"],
             server_manifest=config.get("server_manifest"),
+            prompt_counter=prompt_counter,
         )
 
 
 def _group(payload):
-    bundle, group, output, backend_config, source_hash = payload
+    bundle, group, output, backend_config, source_hash, prompt_counter = payload
     spec = validate_bundle(bundle)
     mechanism = Mechanism(**group["mechanism"])
     identifier = (
@@ -153,7 +157,7 @@ def _group(payload):
     records, policy_records = [], []
     record = {"group": group, "worlds": records, "policy_worlds": policy_records}
     try:
-        with _controller(group, backend_config, audit_path) as controller:
+        with _controller(group, backend_config, audit_path, prompt_counter) as controller:
             family = build_topologies(
                 spec,
                 bundle["network_profile"],
@@ -244,6 +248,17 @@ def _bind_model(path, slot, backend):
     """Pin both model slots in the shared ledger, even across separate launches."""
     with closing(sqlite3.connect(path, timeout=30)) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        if client := backend.get("simulation_client"):
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS study_clients (plan TEXT, source TEXT, "
+                "digest TEXT NOT NULL, PRIMARY KEY(plan, source))"
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO study_clients VALUES (?,?,?)",
+                (client["plan_sha256"], client["source_sha256"], canonical_hash(client)),
+            )
+            if client_binding(db, client) != "matched":
+                raise ValueError("simulation client differs from original interface")
         db.execute(
             "CREATE TABLE IF NOT EXISTS study_models (slot TEXT PRIMARY KEY, "
             "model TEXT NOT NULL, revision TEXT NOT NULL, UNIQUE(model, revision))"
@@ -266,6 +281,17 @@ def _bind_model(path, slot, backend):
                 "SELECT identity_sha256 FROM study_servers WHERE slot=?", (slot,)
             ).fetchone() != (digest,):
                 raise ValueError("server identity changed for this model slot")
+            weights = backend["server_manifest"]["identity"].get("weight_files_sha256")
+            if weights:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS study_weights (slot TEXT PRIMARY KEY, "
+                    "digest TEXT NOT NULL UNIQUE)"
+                )
+                db.execute("INSERT OR IGNORE INTO study_weights VALUES (?,?)", (slot, weights))
+                if db.execute(
+                    "SELECT digest FROM study_weights WHERE slot=?", (slot,)
+                ).fetchone() != (weights,):
+                    raise ValueError("model slot changed or duplicate weight files under an alias")
 
 
 def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None, **selection):
@@ -281,6 +307,8 @@ def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None,
     max_workers = 96 if kind == "real" else 16
     if type(workers) is not int or not 1 <= workers <= max_workers:
         raise ValueError(f"workers must be in 1..{max_workers}")
+    tokenizer_dir = config.pop("tokenizer_dir", None)
+    prompt_counter = None
     if kind == "real":
         if not all(config.get(k) for k in ("model", "revision", "base_url")):
             raise ValueError("real runs require model, revision and base_url")
@@ -304,13 +332,15 @@ def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None,
 
         if not config.get("server_manifest"):
             raise ValueError("real runs require --server-manifest from the running service")
+        manifest_path = Path(config["server_manifest"])
         config["server_manifest"] = validate_server_manifest(
-            Path(config["server_manifest"]),
+            manifest_path,
             model=config["model"],
             revision=config["revision"],
             base_url=config["base_url"],
         )
         ledger = (root / "runs/campaign-real-requests.db").resolve()
+        client = config["simulation_client"] = client_identity(bundle, expected)
         if stage != "interface" and any(g["llm_count"] for g in groups):
             if not ledger.is_file():
                 raise ValueError(
@@ -318,8 +348,22 @@ def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None,
                 )
             if groups[0]["model_slot"] == "primary":
                 verify_primary_binding(ledger, config["server_manifest"])
+            with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
+                if client_binding(db, client) != "matched":
+                    raise ValueError(
+                        "missing or changed simulation client for this plan and source"
+                    )
+        identity = config["server_manifest"]["identity"]
+        if tokenizer_dir or "tokenizer_files_sha256" in identity:
+            from .context import PromptCounter
+
+            directory = tokenizer_dir or read_json(manifest_path)["argv"][2]
+            prompt_counter = PromptCounter(directory, identity)
+            config["prompt_counter"] = prompt_counter.evidence
         config["budget_path"] = str(ledger)
     else:
+        if tokenizer_dir is not None:
+            raise ValueError("use the context command to count Mock prompts")
         if config.pop("server_manifest", None) is not None:
             raise ValueError("--server-manifest is only valid for real runs")
         config.update(
@@ -332,6 +376,7 @@ def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None,
         output,
         workers,
         config,
+        prompt_counter=prompt_counter,
         campaign={
             "plan_sha256": expected["plan_sha256"],
             "selection": {"stage": stage, **selection},
@@ -366,7 +411,7 @@ def _schedule(payloads, workers, real):
                         active.add(pool.submit(_group, job))
 
 
-def _execute(bundle, groups, output, workers, backend_config, campaign):
+def _execute(bundle, groups, output, workers, backend_config, campaign, *, prompt_counter=None):
     request_upper_bound = sum(g["request_upper_bound"] for g in groups)
     real = backend_config["kind"] == "real"
     if real:
@@ -385,6 +430,15 @@ def _execute(bundle, groups, output, workers, backend_config, campaign):
     workers = min(workers, len(groups))
     manifest = package_source_manifest()
     source_hash = canonical_hash(manifest)
+    if (
+        real
+        and (client := backend_config.get("simulation_client"))
+        and (
+            client["source_sha256"] != source_hash
+            or client["plan_sha256"] != campaign["plan_sha256"]
+        )
+    ):
+        raise ValueError("simulation client changed before execution")
     write_json(output / "inputs.json", bundle)
     write_json(output / "source_manifest.json", manifest)
     write_json(output / "environment.json", runtime_environment_manifest())
@@ -409,7 +463,8 @@ def _execute(bundle, groups, output, workers, backend_config, campaign):
         if real:
             _bind_model(path, groups[0]["model_slot"], backend_config)
     payloads = [
-        (research_bundle(bundle, g), g, output, backend_config, source_hash) for g in groups
+        (research_bundle(bundle, g), g, output, backend_config, source_hash, prompt_counter)
+        for g in groups
     ]
     # Longest independent groups first. Restore the original order in the manifest.
     payloads.sort(key=lambda p: p[1]["request_upper_bound"], reverse=True)
@@ -438,7 +493,7 @@ def _execute(bundle, groups, output, workers, backend_config, campaign):
     return report
 
 
-def _verify_requests(path, group, expected, config):
+def _verify_requests(path, group, expected, config, on_request=None):
     """Reconstruct the wire payload and decode the persisted response without sending it."""
     total = group["total_cost"]
     count = len(expected)
@@ -505,8 +560,16 @@ def _verify_requests(path, group, expected, config):
             ):
                 raise ValueError("raw response differs from the accepted decision or usage")
             if real:
+                check_usage(
+                    raw["usage"]["prompt_tokens"],
+                    raw["usage"]["completion_tokens"],
+                    backend.max_tokens,
+                    config.get("server_manifest"),
+                )
                 inputs += raw["usage"]["prompt_tokens"]
                 outputs += raw["usage"]["completion_tokens"]
+            if on_request is not None:
+                on_request(group["group"], request, raw["usage"]["prompt_tokens"] if real else None)
     if expected:
         raise ValueError("missing controller requests")
     if inputs != total["input_tokens"] or outputs != total["output_tokens"]:
@@ -530,6 +593,15 @@ def _check_model(study, slot, backend):
             or port != server["endpoint_port"]
         ):
             raise ValueError("server manifest differs from the configured model or endpoint")
+        if weights := identity.get("weight_files_sha256"):
+            if study.setdefault(("weights", weights), slot) != slot:
+                raise ValueError("duplicate weight files under an alias")
+            counter = backend.get("prompt_counter", {})
+            if any(
+                counter.get(k) != identity[k]
+                for k in ("tokenizer_packages", "tokenizer_files_sha256")
+            ):
+                raise ValueError("prompt counter differs from the pinned tokenizer")
     pin = (model, digest)
     if study.setdefault(slot, pin) != pin:
         raise ValueError("multiple model revisions or server identities for a single slot")
@@ -575,7 +647,7 @@ def _batch_manifest(batch, plan, *, recover=False):
     }
 
 
-def _analyze_batch(batch, study, seen_groups, *, recover=False):
+def _analyze_batch(batch, study, seen_groups, *, recover=False, observer=None, on_request=None):
     batch = Path(batch).resolve()
     plan = read_json(batch / "check_plan.json")
     manifest = _batch_manifest(batch, plan, recover=recover)
@@ -613,6 +685,11 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False):
     ):
         raise ValueError("saved selection differs from frozen matrix")
     backend = plan["backend"]
+    if client := backend.get("simulation_client"):
+        if "simulation_client" not in study:
+            study["simulation_client"] = client_identity(source, expected)
+        if client != study["simulation_client"]:
+            raise ValueError("replay requires the original simulation client and population")
     if (
         backend["kind"] not in ("real", "mock")
         or (not interrupted and manifest["source_unchanged"] is not True)
@@ -741,6 +818,8 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False):
                 name = policy["name"]
                 if name != row.get("policy") or policy["family"] != g["policy_family"]:
                     raise ValueError("policy identity mismatch")
+                if observer is not None and policy["family"] == "support" and name == "continue":
+                    observer(g, result)
                 checkpoint = policy["checkpoint"]["hash"]
                 if checkpoints.setdefault(k, checkpoint) != checkpoint:
                     raise ValueError("policy world did not reuse the same checkpoint")
@@ -767,7 +846,7 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False):
                     delivery[k] = source_diagnostics(result)
             checked.append({"batch": str(batch), "path": row["path"], "sha256": row["sha256"]})
             del result
-        _verify_requests(directory / "requests.jsonl", group, requests, plan["backend"])
+        _verify_requests(directory / "requests.jsonl", group, requests, plan["backend"], on_request)
         if 0 in verified:
             metrics = [paired_metrics(verified[0], view) for k, view in verified.items() if k]
             if canonical_hash(read_json(directory / "paired.json")) != canonical_hash(metrics):

@@ -9,14 +9,46 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from wolfbench.artifacts import canonical_hash, read_json
+from wolfbench.artifacts import canonical_hash, package_source_manifest, read_json
 from wolfbench.llm.backend import validate_server_manifest
 
 from .llm import LEGACY_REQUEST_LIMIT, RESEARCH_REQUEST_LIMIT
-from .matrix import campaign_plan
+from .matrix import campaign_plan, research_bundle
+from .population import build_retail, population_hash
+from .spec import SocietySpec
 
 ROOT = Path(__file__).resolve().parents[3]
 LEDGER = ROOT / "runs/campaign-real-requests.db"
+
+
+def client_identity(bundle, plan):
+    """Fingerprint actual controller inputs, including floating-point priors."""
+    populations = {}
+    for g in plan["groups"]:
+        key = g["retail"], g["seed"]
+        if key not in populations:
+            spec = SocietySpec.from_dict(research_bundle(bundle, g)["spec"])
+            populations[key] = population_hash(build_retail(spec, bundle["behaviour_model"]))
+    return {
+        "plan_sha256": plan["plan_sha256"],
+        "source_sha256": canonical_hash(package_source_manifest()),
+        "populations": len(populations),
+        "population_sha256": canonical_hash(sorted(populations.items())),
+        "numpy": version("numpy"),
+        "networkx": version("networkx"),
+    }
+
+
+def client_binding(db, client):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='study_clients'").fetchone():
+        return "not_recorded"
+    row = db.execute(
+        "SELECT digest FROM study_clients WHERE plan=? AND source=?",
+        (client["plan_sha256"], client["source_sha256"]),
+    ).fetchone()
+    if row is None:
+        return "not_recorded"
+    return "matched" if row == (canonical_hash(client),) else "mismatch"
 
 
 def _ledger_snapshot(path, full, *, inspect=None):
@@ -156,8 +188,18 @@ def preflight(
         )
     elif model is not None or revision is not None:
         raise ValueError("model and revision require a server manifest")
+    client = client_identity(bundle, plan)
+    binding = "missing_unverified"
+
+    def inspect(db):
+        nonlocal binding
+        binding = client_binding(db, client)
+
+    ledger = _ledger_snapshot(LEDGER, full, inspect=inspect)
     return {
         "plan_sha256": expected["plan_sha256"],
+        "simulation_client": client,
+        "client_binding": binding,
         "groups": len(expected["groups"]),
         "budget": {
             "fresh_plan_upper_bound": budget["planned_requests_upper_bound"],
@@ -165,7 +207,7 @@ def preflight(
             "default_limit": LEGACY_REQUEST_LIMIT,
             "authorized_limit": RESEARCH_REQUEST_LIMIT,
         },
-        "ledger": _ledger_snapshot(LEDGER, full),
+        "ledger": ledger,
         "local": _local_inventory(output_root),
         "server_manifest": server,
         "scientific_gates": expected["scientific_gates"],

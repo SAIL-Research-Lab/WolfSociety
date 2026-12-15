@@ -86,6 +86,18 @@ AUTONOMOUS_SYSTEM = (
 LEGACY_REQUEST_LIMIT = 40000
 RESEARCH_REQUEST_LIMIT = 855105
 BENCHMARK_REQUEST_LIMIT = 120
+OUTPUT_TOKENS = 1536
+
+
+def check_usage(prompt, completion, maximum, server, *, measured=None):
+    """Check the full generation budget even if the returned answer was short."""
+    limit = (server or {}).get("identity", {}).get("max_model_len")
+    if prompt <= 0 or completion <= 0:
+        raise ValueError("empty prompt or completion token usage")
+    if limit is not None and prompt + maximum > limit:
+        raise ValueError("reported prompt plus output budget exceeds the service context")
+    if measured is not None and measured != prompt:
+        raise ValueError("reported prompt tokens differ from the local chat template")
 
 
 def verify_primary_binding(path, server):
@@ -382,6 +394,7 @@ class PlanController:
         *,
         decision_protocol=None,
         server_manifest=None,
+        prompt_counter=None,
     ):
         if not isinstance(backend, VLLMBackend) or backend.retries != 0:
             raise ValueError(
@@ -396,6 +409,7 @@ class PlanController:
         self.backend, self.budget = backend, budget
         self.protocol = DecisionProtocol(**(decision_protocol or {}))
         self.server_manifest = server_manifest
+        self.prompt_counter = prompt_counter
 
     @property
     def identity(self):
@@ -428,6 +442,14 @@ class PlanController:
             trader.agent_id, asdict(trader.profile), observation, objective, request_id, seed
         )
         schema = plan_schema(json.loads(request.user)["observation"])
+        measured = None
+        if self.prompt_counter is not None:
+            measured = self.prompt_counter(request)
+            if (
+                measured + self.backend.max_tokens
+                > self.server_manifest["identity"]["max_model_len"]
+            ):
+                raise ValueError("templated prompt exceeds context before reservation")
         self.budget.reserve([request_id])
         before = self.backend.stats
         try:
@@ -445,6 +467,14 @@ class PlanController:
             or after["usage_invalid_attempts"] > before["usage_invalid_attempts"]
         ):
             raise ValueError("real model omitted valid token usage; do not accept this world")
+        if self.budget.kind == "real":
+            check_usage(
+                after["prompt_tokens"] - before["prompt_tokens"],
+                after["completion_tokens"] - before["completion_tokens"],
+                self.backend.max_tokens,
+                self.server_manifest,
+                measured=measured,
+            )
         local_ids = {alias: oid for oid, alias in order_aliases(observation).items()}
         decoded = {**result, "cancel_order_ids": [local_ids[o] for o in result["cancel_order_ids"]]}
         return AutonomousPlan(**decoded), {

@@ -46,6 +46,25 @@ def test_preflight_rejects_drift_and_partial_manifest(tmp_path, monkeypatch, sce
         checks.preflight(bundle, plan, server_manifest=manifest)
 
 
+def test_preflight_detects_changed_sampler_before_any_calls(tmp_path, monkeypatch, scenario):
+    from wolfbench.society.runner import _bind_model
+
+    ledger = tmp_path / "client.db"
+    monkeypatch.setattr(checks, "LEDGER", ledger)
+    client = checks.client_identity(*scenario)
+    assert client["populations"] == len({(g["retail"], g["seed"]) for g in scenario[1]["groups"]})
+    config = dict(model="sample", revision="rev", simulation_client=client)
+    with RequestBudget(ledger):
+        pass
+    _bind_model(ledger, "primary", config)
+    assert checks.preflight(*scenario)["client_binding"] == "matched"
+    monkeypatch.setattr(checks, "population_hash", lambda *_: "changed")
+    result = checks.preflight(*scenario)
+    assert result["client_binding"] == "mismatch" and result["ledger"]["used"] == 0
+    with pytest.raises(ValueError, match="simulation client"):
+        _bind_model(ledger, "primary", {**config, "simulation_client": result["simulation_client"]})
+
+
 def test_preflight_live_wal_includes_committed_work_without_touching_original(tmp_path):
     path = tmp_path / "db"
     with RequestBudget(path) as budget:
