@@ -66,8 +66,23 @@ def _quote_or_cancel(book, owner, spec, view, side, old, *, tick, close, volatil
         return "cancel_existing"
     if volatility > 0.12:
         return "halt_volatility"
-    account = view["account"]
     reference = view["last_price"] or view["reference_price"]
+    quote, quantity = quote_terms(spec, view["account"], side, reference, volatility)
+    if quantity:
+        book.submit(
+            owner,
+            side,
+            quantity,
+            quote,
+            timestamp=tick,
+            expires_at=min(close, tick + spec.order_lifetime_seconds),
+        )
+        return "quote"
+    return "no_available_resources"
+
+
+def quote_terms(spec, account, side, reference, volatility):
+    """Price and affordable size conditional on a regular quote being due."""
     stock_fraction = (
         account["inventory"]
         * reference
@@ -88,15 +103,4 @@ def _quote_or_cancel(book, owner, spec, view, side, old, *, tick, close, volatil
     available = (
         account["available_cash"] // quote if side == "buy" else account["available_inventory"]
     )
-    quantity = min(quantity, available)
-    if quantity:
-        book.submit(
-            owner,
-            side,
-            quantity,
-            quote,
-            timestamp=tick,
-            expires_at=min(close, tick + spec.order_lifetime_seconds),
-        )
-        return "quote"
-    return "no_available_resources"
+    return quote, min(quantity, available)

@@ -323,8 +323,9 @@ class SocietyWorld:
             (owner, t.profile.activations_per_day, t.profile.reaction_delay_seconds, True)
             for owner, t in self.traders.items()
         ) + tuple(
-            (f"b{i:06d}", spec.background_activations_per_day, 0, False)
-            for i in range(spec.n_background)
+            (owner, spec.background_activations_per_day, 0, False)
+            for owner in self.initial
+            if owner.startswith("b")
         )
         queue = list(_wake_schedule(spec.seed, day, open_tick, close, actors))
         sequence = len(queue)
@@ -334,7 +335,7 @@ class SocietyWorld:
             # Advance the clock at the same instant even in the control worlds.
             # Reserve support cash before any regular actions at this second.
             heapq.heappush(queue, (support_tick(close), -1, sequence, "support", None, None))
-        cutoff = intraday_tick(spec, observation_day)
+        cutoff = intraday_tick(spec, observation_day) if self.outside else None
         intraday, probe_seconds = None, 0.0
         if cutoff is not None:
             # Include all same-second wakes and executions, without advancing the live book.
@@ -588,7 +589,7 @@ class SocietyWorld:
         self.next_day = day + 1
         self.timing["simulation_seconds"] += time.perf_counter() - started - probe_seconds
         self.timing["probe_seconds"] += probe_seconds
-        if observation_day in spec.probe_days:
+        if self.outside and observation_day in spec.probe_days:
             probe_started = time.perf_counter()
             measured = research_exit_probe(
                 self.book,

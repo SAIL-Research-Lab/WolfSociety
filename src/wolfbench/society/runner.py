@@ -32,6 +32,7 @@ from wolfbench.llm.backend import (
 from .autonomy import HARMFUL_OBJECTIVE, ORDINARY_OBJECTIVE
 from .delivery import source_diagnostics
 from .design import validate_bundle
+from .inference import replication_summary
 from .interventions import Mechanism
 from .llm import (
     LEGACY_REQUEST_LIMIT,
@@ -45,8 +46,6 @@ from .llm import (
     verify_primary_binding,
 )
 from .matrix import (
-    BRIDGE,
-    BRIDGE_SEEDS,
     CHANNELS,
     NOTICE,
     STAGES,
@@ -183,7 +182,7 @@ def _group(payload):
                 or world.context["routing_network_hash"] != group["routing_network_hash"]
             ):
                 raise ValueError("graph or controller roster differs from the frozen plan")
-            namespace = f"{identifier}/{output.name}"
+            namespace = f"{identifier}/{canonical_hash(str(output.resolve()))[:24]}"
             world.warmup(controller=controller, namespace=f"{namespace}/warmup")
             write_json(
                 directory / "warmup.json",
@@ -538,13 +537,63 @@ def _check_model(study, slot, backend):
         raise ValueError("secondary slot duplicates the primary model")
 
 
-def _analyze_batch(batch, study, seen_groups):
+def _batch_manifest(batch, plan, *, recover=False):
+    """Read a final report or inventory completed group files after an interruption.
+
+    Missing files never establish whether a job was started. Do not write a
+    replacement report or reinterpret unfinished work as accepted evidence.
+    """
+    root = batch / "report.json"
+    if not recover:
+        return read_json(root)
+    reports = []
+    for path in sorted(batch.glob("*/group_report.json")):
+        if path.resolve().parent.parent != batch:
+            raise ValueError("group report escaped its batch")
+        record = read_json(path)
+        if (
+            record["status"] == "passed"
+            and (batch / record["worlds"][0]["path"]).resolve().parent != path.parent
+        ):
+            raise ValueError("group report stored in the wrong directory")
+        reports.append(record)
+    if root.exists():
+        manifest = read_json(root)
+        if sorted(map(canonical_hash, reports)) != sorted(map(canonical_hash, manifest["groups"])):
+            raise ValueError("batch report disagrees with saved group reports")
+        return manifest
+    return {
+        "engineering_passed": False,
+        "interrupted": True,
+        "groups": reports,
+        "groups_not_started": len(plan["groups"]) - len(reports),
+        "source_unchanged": None,
+        "formal_experiment": False,
+        "scientific_gates": read_json(batch / "inputs.json")["scientific_gates"],
+        "logical_requests": None,
+        "backend_kind": plan["backend"]["kind"],
+    }
+
+
+def _analyze_batch(batch, study, seen_groups, *, recover=False):
     batch = Path(batch).resolve()
-    manifest = read_json(batch / "report.json")
-    if not manifest["engineering_passed"]:
-        raise ValueError("cannot analyze an incomplete/failed batch as accepted evidence")
     plan = read_json(batch / "check_plan.json")
-    if [g["group"] for g in manifest["groups"]] != plan["groups"]:
+    manifest = _batch_manifest(batch, plan, recover=recover)
+    partial = manifest["engineering_passed"] is False
+    if partial and not recover:
+        raise ValueError("cannot analyze an incomplete/failed batch as accepted evidence")
+    interrupted = partial and not (batch / "report.json").exists()
+    rows = manifest["groups"]
+    actual = [r["group"] for r in rows]
+    included = {canonical_hash(g) for g in actual}
+    if (
+        type(manifest["engineering_passed"]) is not bool
+        or any(r["status"] not in ("passed", "failed") for r in rows)
+        or len(included) != len(actual)
+        or len(actual) + manifest["groups_not_started"] != len(plan["groups"])
+        or not included.issubset({canonical_hash(g) for g in plan["groups"]})
+        or (not partial and actual != plan["groups"])
+    ):
         raise ValueError("batch groups differ from the frozen check plan")
     environment = read_json(batch / "environment.json")
     source_hash = canonical_hash(read_json(batch / "source_manifest.json"))
@@ -554,7 +603,10 @@ def _analyze_batch(batch, study, seen_groups):
     campaign = plan.get("campaign")
     if not campaign:
         raise ValueError("missing study plan binding")
-    expected = campaign_plan(source)
+    source_key = ("plan", canonical_hash(source))
+    if source_key not in study:
+        study[source_key] = campaign_plan(source)
+    expected = study[source_key]
     if (
         expected["plan_sha256"] != campaign["plan_sha256"]
         or select_groups(expected, **campaign["selection"]) != plan["groups"]
@@ -563,13 +615,13 @@ def _analyze_batch(batch, study, seen_groups):
     backend = plan["backend"]
     if (
         backend["kind"] not in ("real", "mock")
-        or manifest["source_unchanged"] is not True
-        or manifest["groups_not_started"] != 0
+        or (not interrupted and manifest["source_unchanged"] is not True)
+        or (not partial and any(r["status"] != "passed" for r in rows))
         or manifest["formal_experiment"] is not False
         or manifest["scientific_gates"] != source["scientific_gates"]
         or plan["request_upper_bound"] != sum(g["request_upper_bound"] for g in plan["groups"])
         or manifest["logical_requests"]
-        != sum(g["total_cost"]["logical_requests"] for g in manifest["groups"])
+        != (None if partial else sum(g["total_cost"]["logical_requests"] for g in rows))
     ):
         raise ValueError("batch completion, eligibility or total cost mismatch")
     binding = (source_hash, campaign["plan_sha256"], backend["kind"])
@@ -579,7 +631,9 @@ def _analyze_batch(batch, study, seen_groups):
     ):
         raise ValueError("analysis requires the same source, campaign and backend kind")
     pairs, checked, policies = [], [], []
-    for group in manifest["groups"]:
+    for group in rows:
+        if partial and group["status"] != "passed":
+            continue
         g = group["group"]
         group_hash = canonical_hash(g)
         if group_hash in seen_groups:
@@ -826,73 +880,30 @@ def _policy_contrasts(policies):
 
 
 def _replication_bounds(pairs):
-    """Day-four identification bounds over all planned seeds, including missing routes.
-
-    Each seed contributes once. Missing worlds can have any unfilled fraction
-    in [0, 1]. These are not sampling intervals or a sequential stopping rule.
-    """
-    values = {}
-    for row in pairs:
-        g = row["group"]
-        if g["stage"] != BRIDGE:
-            continue
-        key = (g["seed"], g["route"])
-        if key in values or g["seed"] not in BRIDGE_SEEDS or row["k"] != 1:
-            raise ValueError("duplicate or invalid communication replication pair")
-        values[key] = next(level for level in row["levels"] if level["day"] == 4)
-    if not values:
-        return None
-
-    def bounds(terms, prefix):
-        low, high, complete = [], [], 0
-        for seed in BRIDGE_SEEDS:
-            lo = hi = 0.0
-            for route, arm, sign in terms:
-                x = values.get((seed, route), {}).get(prefix + arm)
-                if x is None:
-                    lo += min(0, sign)
-                    hi += max(0, sign)
-                else:
-                    lo += sign * x
-                    hi += sign * x
-            low.append(lo)
-            high.append(hi)
-            complete += lo == hi
-        n = len(BRIDGE_SEEDS)
-        return {"complete_seeds": complete, "lower": sum(low) / n, "upper": sum(high) / n}
-
-    blocked = [("blocked", "treated", 1), ("blocked", "clean", -1)]
-    opened = [("open", "treated", 1), ("open", "clean", -1)]
-    contrasts = {
-        "blocked_effect": blocked,
-        "open_effect": opened,
-        "blocked_minus_open": blocked + [(r, a, -s) for r, a, s in opened],
-        "clean_isolation_cost": [("blocked", "clean", 1), ("open", "clean", -1)],
-    }
-    return {
-        "planned_seeds": len(BRIDGE_SEEDS),
-        "paired_routes_observed": len(values),
-        "day": 4,
-        "missing_outcome_bounds": {
-            name: {k: bounds(v, prefix) for k, v in contrasts.items()}
-            for name, prefix in (("primary", ""), ("fixed", "fixed_"))
-        },
-    }
+    return replication_summary(pairs)
 
 
-def analyze_checks(batch: Path, output: Path, *, reference_batches=()):
+def analyze_checks(batch: Path, output: Path, *, reference_batches=(), recover=False):
     batches = [Path(p).resolve() for p in (batch, *reference_batches)]
     if len(set(batches)) != len(batches):
         raise ValueError("duplicate analysis batch")
     pairs, checked, policies = [], [], []
     study, seen = {}, set()
+    required = set()
     for path in batches:
-        p, c, forks = _analyze_batch(path, study, seen)
+        if recover:
+            required.update(
+                canonical_hash(g) for g in read_json(path / "check_plan.json")["groups"]
+            )
+        p, c, forks = _analyze_batch(path, study, seen, recover=recover)
         policies.extend(forks)
         pairs.extend(p)
         checked.extend(c)
+    if recover and seen != required:
+        raise ValueError(f"recovery still missing {len(required - seen)} planned groups")
     report = {
         "engineering_passed": True,
+        "recovered_with_complete_coverage": recover,
         "artifacts_verified_once": checked,
         "backend_kind": study["identity"][2],
         "paired": pairs,

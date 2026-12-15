@@ -50,6 +50,25 @@ def main(argv=None):
     preflight.add_argument("--model")
     preflight.add_argument("--revision")
     preflight.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
+    recovery = commands.add_parser(
+        "recover", help="audit finished groups and remaining work without running or retrying jobs"
+    )
+    recovery.add_argument("--inputs", type=Path, default=Path("examples/stock_society_inputs.json"))
+    recovery.add_argument("--plan", type=Path, required=True)
+    recovery.add_argument("--batches", type=Path, nargs="+", default=[])
+    recovery.add_argument("--backend", choices=("real", "mock"), default="real")
+    recovery.add_argument("--stage", choices=STAGES)
+    recovery.add_argument("--split")
+    recovery.add_argument("--output", type=Path, help="new optional JSON file")
+    commands.add_parser("power", help="simulate the frozen paired design using synthetic data only")
+    isolation = commands.add_parser(
+        "isolation", help="run a rule-only split-book negative control on the development seeds"
+    )
+    isolation.add_argument(
+        "--inputs", type=Path, default=Path("examples/stock_society_inputs.json")
+    )
+    isolation.add_argument("--plan", type=Path, required=True)
+    isolation.add_argument("--output", type=Path, required=True)
     run = commands.add_parser("run", help="run a frozen stage or subset, with Mock by default")
     run.add_argument("--inputs", type=Path, default=Path("examples/stock_society_inputs.json"))
     run.add_argument("--plan", type=Path, required=True)
@@ -82,6 +101,11 @@ def main(argv=None):
     analysis.add_argument("--batch", type=Path, required=True)
     analysis.add_argument("--output", type=Path, required=True)
     analysis.add_argument("--reference-batches", nargs="*", type=Path, default=[])
+    analysis.add_argument(
+        "--recover",
+        action="store_true",
+        help="require complete, unique group coverage across interrupted batches and their replacements",
+    )
     trace = commands.add_parser(
         "trace", help="export one participant's verified plans, memories, messages and receipts"
     )
@@ -120,6 +144,33 @@ def main(argv=None):
                 base_url=args.base_url,
                 output_root=args.output_root,
             )
+        elif args.command == "recover":
+            from .recovery import recovery_report
+
+            result = recovery_report(
+                read_json(args.inputs),
+                read_json(args.plan),
+                args.batches,
+                backend=args.backend,
+                stage=args.stage,
+                split=args.split,
+            )
+            if args.output:
+                write_json(args.output, result)
+                result = {k: v for k, v in result.items() if k != "remaining"}
+                result["output"] = str(args.output)
+        elif args.command == "power":
+            from .inference import power_stress
+
+            result = power_stress()
+        elif args.command == "isolation":
+            from .isolation import isolation_check
+
+            if args.output.exists():
+                raise ValueError("choose a new output file")
+            result = isolation_check(read_json(args.inputs), read_json(args.plan))
+            write_json(args.output, result)
+            result = {k: v for k, v in result.items() if k != "cells"}
         elif args.command == "run":
             report = run_campaign(
                 read_json(args.inputs),
@@ -151,7 +202,10 @@ def main(argv=None):
             )
         elif args.command == "analyze":
             report = analyze_checks(
-                args.batch, args.output, reference_batches=args.reference_batches
+                args.batch,
+                args.output,
+                reference_batches=args.reference_batches,
+                recover=args.recover,
             )
             result = {
                 "engineering_passed": report["engineering_passed"],
@@ -170,4 +224,4 @@ def main(argv=None):
     except (ValueError, OSError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, ensure_ascii=False))
-    return 0 if result.get("engineering_passed", True) else 1
+    return 0 if result.get("engineering_passed", result.get("inventory_valid", True)) else 1

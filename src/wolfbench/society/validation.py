@@ -29,6 +29,7 @@ from .research_measurement import (
     verify_quote_records,
     verify_research_probe,
 )
+from .runtime import _wake_schedule
 from .spec import STYLES, SocietySpec
 from .topology import research_topology_evidence
 
@@ -255,7 +256,6 @@ def verify_result(result):
         != len(spec.session_dates) * spec.n_background * spec.background_activations_per_day
     ):
         raise ValueError("research background quote records do not cover all activations")
-    verify_quote_records(records, result["market_events"], initial=result["initial_accounts"])
     if tuple(p["observation_day"] for p in result["probes"]) != spec.probe_days:
         raise ValueError("missing or duplicated scheduled probe")
     quotes_per_day = spec.n_background * spec.background_activations_per_day
@@ -366,6 +366,20 @@ def verify_result(result):
     if not mechanism.cross_community_messages and (cross_exposures or outside_target_roots):
         raise ValueError("blocked messages or their descendants crossed communities")
     autonomy = verify_autonomy(result, spec, traders, protocol, deliveries)
+    _verify_schedule(result, spec, traders)
+    support_ids = {
+        e["order_id"]
+        for e in result.get("policy_events", ())
+        if e["event"] == "support_bid" and e["order_id"]
+    }
+    _verify_observation_cursors(result["plans"], result["market_events"], support_ids)
+    verify_quote_records(
+        records,
+        result["market_events"],
+        initial=result["initial_accounts"],
+        spec=spec,
+        support_ids=support_ids,
+    )
     _verify_activation(result, spec, traders, mechanism, deliveries)
     _replay_delivery(result, spec, route, traders)
     if result["agency"] != agency_summary(
@@ -429,11 +443,76 @@ def _replay_delivery(result, spec, route, traders):
         raise ValueError("social ledger differs from deterministic delivery replay")
 
 
+def _verify_observation_cursors(plans, events, support_ids):
+    """An observation sees same-second expiries and support, before normal orders."""
+    cursor = 0
+    for plan in plans:
+        tick = plan["tick"]
+        while cursor < len(events) and events[cursor]["timestamp"] <= tick:
+            event = events[cursor]
+            if event["timestamp"] == tick:
+                kind = event["type"]
+                if (
+                    kind == "order_rejected"
+                    or (kind == "order_cancelled" and event["reason"] == "owner_cancel")
+                    or (kind == "order_accepted" and event["order"]["order_id"] not in support_ids)
+                ):
+                    break
+            cursor += 1
+        if plan["observation"]["experience_ledger_cursor"] != cursor:
+            raise ValueError("decision cursor violates same-second observation priority")
+
+
+def _verify_schedule(result, spec, traders, *, background_ids=None):
+    """Rebuild the seeded wakes and the order of delayed actions, including idle ones."""
+    if background_ids is None:
+        background_ids = (f"b{i:06d}" for i in range(spec.n_background))
+    actors = tuple(
+        (a, t.profile.activations_per_day, t.profile.reaction_delay_seconds, True)
+        for a, t in traders.items()
+    ) + tuple((a, spec.background_activations_per_day, 0, False) for a in background_ids)
+    wakes = iter(result["belief_observations"])
+    quotes = iter(result["background_quote_records"])
+    plans = iter(result["plans"])
+    decisions = iter(result["decisions"])
+
+    def take(stream, owner, tick, index, field="day"):
+        row = next(stream, None)
+        if (
+            row is None
+            or type(row["tick"]) is not int
+            or type(row[field]) is not int
+            or (row["owner"], row["tick"], row[field]) != (owner, tick, index)
+        ):
+            raise ValueError("retail or background activation differs from the seeded schedule")
+        return row
+
+    for day in range(len(spec.session_dates)):
+        active, executions = {}, []
+        schedule = _wake_schedule(spec.seed, day, *spec.session(day), actors)
+        for tick, _, _, kind, owner, slot in sorted(schedule):
+            if kind == "background":
+                take(quotes, owner, tick, slot, "sequence")
+                continue
+            wake = take(wakes, owner, tick, day)
+            if wake["replanned"]:
+                active[owner] = take(plans, owner, tick, day)["plan_id"]
+            if owner not in active:
+                raise ValueError("first activation requires a new session plan")
+            due = tick + traders[owner].profile.reaction_delay_seconds
+            executions.append((due, owner, active[owner]))
+        # Equal-time executions are inserted in observation order, not owner order.
+        for due, owner, plan_id in sorted(executions, key=lambda e: e[0]):
+            if take(decisions, owner, due, day)["plan_id"] != plan_id:
+                raise ValueError("scheduled execution did not use the current plan")
+    if any(next(stream, None) is not None for stream in (wakes, plans, decisions, quotes)):
+        raise ValueError("extra record outside the seeded activation schedule")
+
+
 def _verify_activation(result, spec, traders, mechanism, deliveries):
     memories, seen = defaultdict(list), set()
     plans = {(r["owner"], r["tick"]) for r in result["plans"]}
     plan_records = {(r["owner"], r["tick"]): r for r in result["plans"]}
-    counts = Counter()
     for row in result["belief_observations"]:
         owner, tick, day = row["owner"], row["tick"], row["day"]
         key = (owner, tick)
@@ -444,7 +523,6 @@ def _verify_activation(result, spec, traders, mechanism, deliveries):
         ):
             raise ValueError("invalid/duplicate belief observation")
         seen.add(key)
-        counts[owner, day] += 1
         messages = deliveries.get(key, [])
         memory = memories[owner] + messages
         memories[owner] = [p for p in memory if tick - p["created_at"] <= spec.message_ttl_seconds][
@@ -466,21 +544,11 @@ def _verify_activation(result, spec, traders, mechanism, deliveries):
             any(row[k] != v for k, v in expected.items())
             or row["delivered_messages"] != len(messages)
             or row["social_information_used"] != mechanism.social_information
-            or row["replanned"] != (key in plans)
+            or row["replanned"] is not (key in plans)
         ):
             raise ValueError("reinforcement activation differs from actual exposure memory")
-    expected_counts = {
-        (a, day): t.profile.activations_per_day
-        for a, t in traders.items()
-        for day in range(len(spec.session_dates))
-    }
-    if counts != expected_counts or set(deliveries) - seen or plans - seen:
+    if set(deliveries) - seen or plans - seen:
         raise ValueError("belief observations do not cover all activations/deliveries/plans")
-    expected_executions = Counter(
-        (owner, tick + traders[owner].profile.reaction_delay_seconds) for owner, tick in seen
-    )
-    if Counter((r["owner"], r["tick"]) for r in result["decisions"]) != expected_executions:
-        raise ValueError("decisions do not match the scheduled activations")
     if result["mechanism_activation"] != activation_summary(
         result["belief_observations"], spec.warmup_days
     ):

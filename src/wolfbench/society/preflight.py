@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[3]
 LEDGER = ROOT / "runs/campaign-real-requests.db"
 
 
-def _ledger_snapshot(path, full):
+def _ledger_snapshot(path, full, *, inspect=None):
     # Even SQLite mode=ro can touch WAL sidecars. Read a private copy, retaining
     # committed WAL records and refusing any change during the snapshot.
     wal = Path(str(path) + "-wal")
@@ -70,6 +70,10 @@ def _ledger_snapshot(path, full):
                 replays = db.execute(
                     "SELECT COUNT(*) FROM requests WHERE request_id GLOB 'benchmark-*'"
                 ).fetchone()[0]
+                if inspect is not None:
+                    inspect(db)
+                    if fingerprint() != before:
+                        raise ValueError("ledger changed during recovery audit")
     except sqlite3.Error as exc:
         raise ValueError("unreadable campaign ledger or unsupported schema") from exc
     remaining = RESEARCH_REQUEST_LIMIT - used

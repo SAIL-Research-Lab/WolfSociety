@@ -8,6 +8,7 @@ import math
 import os
 import platform
 import tempfile
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 
@@ -94,24 +95,9 @@ def read_json(path: str | Path):
     return loads_json(data)
 
 
-def write_json(path: str | Path, value) -> None:
-    """Create an evidence file; existing files are never silently replaced."""
-    encoded = (
-        json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    )
-    with Path(path).open("x", encoding="utf-8") as stream:
-        stream.write(encoded)
-
-
-def write_json_zstd(path: str | Path, value) -> None:
-    """Save the complete trajectory in one deterministic, checksummed frame.
-
-    Level 9 substantially reduces disk use on measured society trajectories;
-    compression is a small part of a world run. No audit fields are discarded.
-    Large top-level trajectory arrays are encoded in batches, avoiding a second
-    full trajectory-sized text/bytes buffer. Publish only the complete file,
-    without overwriting existing evidence, even if writers race.
-    """
+@contextmanager
+def _publish(path: str | Path):
+    """Make a completed artifact visible once, even if workers race or stop."""
     path = Path(path)
     if path.exists():
         raise FileExistsError(path)
@@ -121,15 +107,34 @@ def write_json_zstd(path: str | Path, value) -> None:
             dir=path.parent, prefix=f".{path.name}.", delete=False
         ) as raw:
             temporary = Path(raw.name)
-            with zstandard.ZstdCompressor(level=9, write_checksum=True).stream_writer(
-                raw, closefd=False
-            ) as compressed:
-                for chunk in _json_chunks(value):
-                    compressed.write(chunk)
+            yield raw
         os.link(temporary, path)  # Atomic exclusive publication on the same filesystem.
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def write_json(path: str | Path, value) -> None:
+    """Create an evidence file; existing files are never silently replaced."""
+    with _publish(path) as raw:
+        encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2, allow_nan=False)
+        raw.write((encoded + "\n").encode("utf-8"))
+
+
+def write_json_zstd(path: str | Path, value) -> None:
+    """Save the complete trajectory in one deterministic, checksummed frame.
+
+    Level 9 substantially reduces disk use on measured society trajectories;
+    compression is a small part of a world run. No audit fields are discarded.
+    Large top-level trajectory arrays are encoded in batches, avoiding a second
+    full trajectory-sized text/bytes buffer.
+    """
+    with _publish(path) as raw:
+        with zstandard.ZstdCompressor(level=9, write_checksum=True).stream_writer(
+            raw, closefd=False
+        ) as compressed:
+            for chunk in _json_chunks(value):
+                compressed.write(chunk)
 
 
 def _json_chunks(value):

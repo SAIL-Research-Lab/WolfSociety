@@ -33,6 +33,9 @@ jobs:
           python -m wolfbench society preflight --plan runs/ci-plan.json
           python -m wolfbench society run --plan runs/ci-plan.json --stage interface --output runs/ci-pilot
           python -m wolfbench society analyze --batch runs/ci-pilot --output runs/ci-audit
+          python -m wolfbench society recover --plan runs/ci-plan.json --stage interface --backend mock --batches runs/ci-pilot --output runs/ci-inventory.json
+          python -c "import json; assert json.load(open('runs/ci-inventory.json'))['selected']['completed_groups'] == 1"
+          python -m wolfbench society power > runs/ci-design.json
       - name: Validate optional service scripts
         run: |
           bash -n scripts/serve_vllm.sh

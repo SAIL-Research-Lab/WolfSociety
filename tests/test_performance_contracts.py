@@ -174,12 +174,13 @@ def test_failed_stream_never_publishes_a_partial_evidence_file(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_concurrent_writers_cannot_overwrite_evidence(tmp_path):
-    path = tmp_path / "shared.json.zst"
+@pytest.mark.parametrize("writer,suffix", [(write_json, ".json"), (write_json_zstd, ".zst")])
+def test_concurrent_writers_cannot_overwrite_evidence(tmp_path, writer, suffix):
+    path = tmp_path / ("shared" + suffix)
 
     def write(marker):
         try:
-            write_json_zstd(path, {"owner": marker, "events": [marker] * 300})
+            writer(path, {"owner": marker, "events": [marker] * 300})
             return marker
         except FileExistsError:
             return None

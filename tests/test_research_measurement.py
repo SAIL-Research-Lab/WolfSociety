@@ -132,6 +132,34 @@ def test_volatility_halt_and_prior_cancellation_are_separate_observed_triggers()
         verify_quote_records([forged], book.events, initial=initial)
 
 
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"background_order_quantity": 300},
+        {"background_spread_bps": 250},
+        {"order_lifetime_seconds": 12},
+    ],
+)
+def test_quote_replayed_at_original_size_price_and_lifetime(wrong):
+    spec = replace(study_spec(), background_order_quantity=15)
+    initial = initial_accounts(spec)
+    tick, close = spec.session(0)
+    for actual in (spec, replace(spec, **wrong)):
+        book = LimitOrderBook(initial, spec.initial_price)
+        book.expire(tick + 29)
+        row = background_diagnostic(
+            book, "b000000", actual, tick=book.clock, sequence=0, close=close, volatility=0
+        )
+        book.assert_invariants()
+        if actual == spec:
+            verify_quote_records([row], book.events, initial=initial, spec=spec)
+            with pytest.raises(ValueError, match="unrecorded"):
+                verify_quote_records([], book.events, initial=initial, spec=spec)
+        else:
+            with pytest.raises(ValueError, match="frozen quote"):
+                verify_quote_records([row], book.events, initial=initial, spec=spec)
+
+
 def test_intraday_cutoff_uses_only_live_bids_and_replenishes_only_the_residual():
     spec = study_spec()
     outside = [f"p{i:06d}" for i in range(4, 20)]

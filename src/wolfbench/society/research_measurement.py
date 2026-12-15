@@ -10,7 +10,7 @@ from wolfbench.core.evaluation import reconcile, replay_accounts
 from wolfbench.core.market import LimitOrderBook, OrderRejected
 from wolfbench.core.protocol import named_seed
 
-from .market import background_diagnostic
+from .market import background_diagnostic, quote_terms
 
 VERSION = "outside_seller_probe_v1"
 INTRADAY_VERSION = "outside_intraday_exit_v2"
@@ -372,7 +372,7 @@ def verify_intraday(result, spec, outside, *, traders=None):
         rng = np.random.default_rng(named_seed(spec.seed, "fundamental-shock", index))
         fundamental *= math.exp(float(rng.normal(0, spec.fundamental_daily_sigma)))
         day = index + 1 - spec.warmup_days
-        cutoff = intraday_tick(spec, day)
+        cutoff = intraday_tick(spec, day) if outside else None
         expected = None
         # Interleave the audit with the existing one-pass replay. A late plan
         # must not advance the live book before the scheduled snapshot.
@@ -404,10 +404,23 @@ def verify_intraday(result, spec, outside, *, traders=None):
         raise ValueError("market events occur after the last session")
 
 
-def verify_quote_records(records, events, *, initial, expected_volatility=None):
+def verify_quote_records(
+    records,
+    events,
+    *,
+    initial,
+    expected_volatility=None,
+    spec=None,
+    probe_close=None,
+    support_ids=(),
+):
     """Check rule triggers and actions against their recorded ledger slices."""
     previous = -1
     cursor, orders = 0, {}
+    price = spec.initial_price if spec is not None else None
+    seen_actions = set()
+    if spec is not None:
+        closes = [spec.session(day)[1] for day in range(len(spec.session_dates))]
     balances = {a: dict(v) for a, v in initial.items()}
     for row in records:
         lo, hi = row["event_start"], row["event_end"]
@@ -421,6 +434,7 @@ def verify_quote_records(records, events, *, initial, expected_volatility=None):
                 order = event["order"]
                 orders[order["order_id"]] = {**order, "remaining": order["quantity"]}
             elif kind == "trade":
+                price = event["price"]
                 qty, notional = event["quantity"], event["notional"]
                 balances[event["buyer"]]["cash"] -= notional
                 balances[event["seller"]]["cash"] += notional
@@ -462,6 +476,45 @@ def verify_quote_records(records, events, *, initial, expected_volatility=None):
         if not protected.issubset(actual_ids):
             raise ValueError("protected order is not live on this side")
         ordinary = set(actual_ids) - protected
+        if spec is not None:
+            tick = row["tick"]
+            close = probe_close or next((c for c in closes if c >= tick), None)
+            if close is None or any(e["timestamp"] != tick for e in selected):
+                raise ValueError("background action outside its scheduled tick")
+            if protected != set(actual_ids).intersection(support_ids):
+                raise ValueError("protected bids differ from genuine support orders")
+            if ordinary:
+                oldest = min(ordinary, key=lambda oid: own[oid]["sequence"])
+                if (
+                    len(selected) != 1
+                    or len(cancels) != 1
+                    or cancels[0]["reason"] != "owner_cancel"
+                    or cancels[0]["order_id"] != oldest
+                ):
+                    raise ValueError("background cancellation differs from oldest regular quote")
+                seen_actions.add(lo)
+            else:
+                quote, size = quote_terms(spec, account, row["side"], price, row["volatility"])
+                if row["volatility"] > 0.12 or not size:
+                    if selected:
+                        raise ValueError("inactive background account submitted an action")
+                else:
+                    terms = dict(
+                        price=quote,
+                        quantity=size,
+                        tif="GTC",
+                        timestamp=tick,
+                        expires_at=min(close, tick + spec.order_lifetime_seconds),
+                    )
+                    if (
+                        len(admissions) != 1
+                        or admissions[0] != selected[0]
+                        or any(admissions[0]["order"][k] != v for k, v in terms.items())
+                    ):
+                        raise ValueError(
+                            "background order differs from frozen quote price, size or lifetime"
+                        )
+                    seen_actions.add(lo)
         expected = (
             "cancel_existing"
             if ordinary
@@ -484,6 +537,25 @@ def verify_quote_records(records, events, *, initial, expected_volatility=None):
             for e in admissions
         ):
             raise ValueError("background quotation ownership differs")
+    if spec is not None and probe_close is None:
+        # Every background instruction must belong to exactly one scheduled
+        # activation or one audited policy bid. Ignore passive fills and expiry.
+        owners = {}
+        for i, event in enumerate(events):
+            if event["type"] == "order_accepted":
+                o = event["order"]
+                owners[o["order_id"]] = o["owner"]
+                if o["order_id"] in support_ids:
+                    continue
+                actor = o["owner"]
+            elif event["type"] == "order_cancelled" and event["reason"] == "owner_cancel":
+                actor = owners[event["order_id"]]
+            elif event["type"] == "order_rejected":
+                actor = event["owner"]
+            else:
+                continue
+            if actor.startswith("b") and i not in seen_actions:
+                raise ValueError("unrecorded background instruction")
 
 
 def verify_research_probe(probe, result, spec, assignment):
@@ -517,6 +589,8 @@ def verify_research_probe(probe, result, spec, assignment):
         events,
         initial=result["initial_accounts"],
         expected_volatility=volatility,
+        spec=spec,
+        probe_close=probe["end_tick"],
     )
     orders = {e["order"]["order_id"]: e["order"] for e in events if e["type"] == "order_accepted"}
     fills, cash = Counter(), 0
