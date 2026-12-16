@@ -135,22 +135,13 @@ def allocation_inventory(bundle, plan, batches):
     ):
         raise ValueError("allocation requires matching blocked groups and both parent doses")
     complete = len(present) == len(expected)
-    # Fix membership before any outcomes or batch ordering can affect the pools.
-    blocks = {"": None}
-    if stage == BRIDGE:
-        blocks = {
-            f"block_{i // 8 + 1}_": BRIDGE_SEEDS[i : i + 8] for i in range(0, len(BRIDGE_SEEDS), 8)
+    pools = {
+        name: {
+            "candidates": rows,
+            "budgets": [_budget(rows, p) for p in (10, 25, 50)] if complete else [],
         }
-    ordered = [row for _, row in sorted(candidates.items())]
-    pools = {}
-    for prefix, seeds in blocks.items():
-        members = [row for row in ordered if seeds is None or row["seed"] in seeds]
-        for label, positive in (("clean", False), ("treated", True)):
-            rows = [row for row in members if (row["k"] > 0) == positive]
-            pools[prefix + label] = {
-                "candidates": rows,
-                "budgets": [_budget(rows, p) for p in (10, 25, 50)] if complete else [],
-            }
+        for name, rows in candidate_pools(stage, candidates).items()
+    }
     report = {
         "formal_experiment": False,
         "source_sha256": source_hash,
@@ -164,3 +155,21 @@ def allocation_inventory(bundle, plan, batches):
         "pools": pools,
     }
     return {**report, "inventory_sha256": canonical_hash(report)}
+
+
+def candidate_pools(stage, candidates):
+    """One decision per split in A, five preassigned eight-seed decisions in R."""
+    # Fix membership before any outcomes or batch ordering can affect the pools.
+    blocks = {"": None}
+    if stage == BRIDGE:
+        blocks = {
+            f"block_{i // 8 + 1}_": BRIDGE_SEEDS[i : i + 8] for i in range(0, len(BRIDGE_SEEDS), 8)
+        }
+    ordered = [row for _, row in sorted(candidates.items())]
+    pools = {}
+    for prefix, seeds in blocks.items():
+        members = [row for row in ordered if seeds is None or row["seed"] in seeds]
+        for label, positive in (("clean", False), ("treated", True)):
+            rows = [row for row in members if (row["k"] > 0) == positive]
+            pools[prefix + label] = rows
+    return pools

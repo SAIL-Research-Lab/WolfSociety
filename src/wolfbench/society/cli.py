@@ -75,7 +75,18 @@ def main(argv=None):
     allocation = commands.add_parser(
         "allocation", help="audit day-three policy inputs and affordable subsets in one split"
     )
-    for task in (allocation, context):
+    geometry = commands.add_parser(
+        "geometry",
+        help="diagnose, fit, seal or score day-three forecasts and support choices offline",
+    )
+    geometry.add_argument("--mode", required=True, choices=("diagnose", "fit", "predict", "score"))
+    geometry.add_argument(
+        "--model-file", type=Path, help="frozen fit artifact for predict and score"
+    )
+    geometry.add_argument(
+        "--predictions", type=Path, help="sealed predictions, required for scoring"
+    )
+    for task in (allocation, context, geometry):
         task.add_argument("--inputs", type=Path, default=Path("examples/stock_society_inputs.json"))
         task.add_argument("--plan", type=Path, required=True)
         task.add_argument("--batches", type=Path, nargs="+", required=True)
@@ -189,6 +200,34 @@ def main(argv=None):
             result = isolation_check(read_json(args.inputs), read_json(args.plan))
             write_json(args.output, result)
             result = {k: v for k, v in result.items() if k != "cells"}
+        elif args.command == "geometry":
+            from .geometry_study import geometry_report
+
+            if args.output.exists():
+                raise ValueError("choose a new output file")
+            report = geometry_report(
+                read_json(args.inputs),
+                read_json(args.plan),
+                args.batches,
+                mode=args.mode,
+                model=read_json(args.model_file) if args.model_file else None,
+                predictions=read_json(args.predictions) if args.predictions else None,
+            )
+            write_json(args.output, report)
+            result = {
+                k: report[k]
+                for k in (
+                    "mode",
+                    "stage",
+                    "split",
+                    "verified_worlds",
+                    "sha256",
+                    "formal_experiment",
+                )
+            }
+            result.update(output=str(args.output), backend_kind=report["binding"]["backend_kind"])
+            if args.mode == "score":
+                result["summary"] = report["summary"]
         elif args.command in {"context", "allocation"}:
             if args.output.exists():
                 raise ValueError("choose a new output file")

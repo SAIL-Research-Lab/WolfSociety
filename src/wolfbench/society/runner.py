@@ -690,7 +690,9 @@ def _batch_manifest(batch, plan, *, recover=False):
     }
 
 
-def _analyze_batch(batch, study, seen_groups, *, recover=False, observer=None, on_request=None):
+def _analyze_batch(
+    batch, study, seen_groups, *, recover=False, observer=None, on_request=None, on_base=None
+):
     batch = Path(batch).resolve()
     plan = read_json(batch / "check_plan.json")
     manifest = _batch_manifest(batch, plan, recover=recover)
@@ -894,6 +896,8 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False, observer=None, o
                         }
                     )
             if row.get("policy") in (None, "continue"):
+                if on_base is not None:
+                    on_base(g, result)
                 verified[k] = view
                 if g["llm_count"] == g["retail"]:
                     delivery[k] = source_diagnostics(result)
