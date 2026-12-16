@@ -61,12 +61,15 @@ def setup(tmp_path_factory):
     return spec, family
 
 
-def world(setup, **kwargs):
+def world(setup, *, bridge=False, **kwargs):
     spec, family = setup
+    mechanism = {"attack_allocation": "localized", "cross_community_messages": False}
+    if bridge:
+        mechanism.update(bridge_access=True, source_channel="messages_only")
     return SocietyWorld(
         spec,
         family,
-        mechanism={"attack_allocation": "localized", "cross_community_messages": False},
+        mechanism=mechanism,
         **kwargs,
     )
 
@@ -251,8 +254,12 @@ def test_policy_audit_rejects_tampering(paths, tamper):
 
 
 @pytest.mark.parametrize("k", [0, 1])
-@pytest.mark.parametrize("names", [POLICY_NAMES, NOTICE_NAMES])
-def test_mock_namespace_prefix_charged_once_and_stop_preserves_old_posts(setup, tmp_path, k, names):
+@pytest.mark.parametrize(
+    "names, bridge", [(POLICY_NAMES, False), (NOTICE_NAMES, False), (POLICY_NAMES, True)]
+)
+def test_mock_namespace_prefix_charged_once_and_stop_preserves_old_posts(
+    setup, tmp_path, k, names, bridge
+):
     requests = []
 
     def responder(request, schema):
@@ -271,7 +278,11 @@ def test_mock_namespace_prefix_charged_once_and_stop_preserves_old_posts(setup, 
     ):
         controller = PlanController(backend, budget, decision_protocol=protocol)
         warm = world(
-            setup, llm_count=20, controller_identity=controller.identity, decision_protocol=protocol
+            setup,
+            bridge=bridge,
+            llm_count=20,
+            controller_identity=controller.identity,
+            decision_protocol=protocol,
         ).warmup(controller=controller)
         warm_cost = budget.used
         results = dict(

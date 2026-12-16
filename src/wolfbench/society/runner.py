@@ -32,7 +32,7 @@ from wolfbench.llm.backend import (
 from .autonomy import HARMFUL_OBJECTIVE, ORDINARY_OBJECTIVE
 from .delivery import source_diagnostics
 from .design import validate_bundle
-from .inference import replication_summary
+from .inference import replication_policy_summary, replication_summary
 from .interventions import Mechanism
 from .llm import (
     LEGACY_REQUEST_LIMIT,
@@ -42,13 +42,14 @@ from .llm import (
     RequestBudget,
     check_usage,
     hold_fixture,
+    ledger_identity,
     order_aliases,
     plan_request,
     plan_schema,
     verify_primary_binding,
 )
 from .matrix import (
-    BRIDGE,
+    BRIDGE_STAGES,
     CHANNELS,
     NOTICE,
     STAGES,
@@ -58,6 +59,7 @@ from .matrix import (
 )
 from .path_audit import path_audit, path_trace
 from .preflight import client_binding, client_identity
+from .replay import launch_binding, replay_status
 from .runtime import SocietyWorld
 from .topology import build_topologies
 from .validation import (
@@ -132,7 +134,10 @@ def _controller(group, config, audit_path, prompt_counter):
     with (
         backend,
         RequestBudget(
-            Path(config["budget_path"]), kind=config["kind"], limit=config["request_limit"]
+            Path(config["budget_path"]),
+            kind=config["kind"],
+            limit=config["request_limit"],
+            expected_file=config.get("ledger_file"),
         ) as budget,
     ):
         yield PlanController(
@@ -248,7 +253,10 @@ def _group(payload):
 
 def _bind_model(path, slot, backend):
     """Pin both model slots in the shared ledger, even across separate launches."""
-    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+    target = path.as_uri() + "?mode=rw" if "ledger_file" in backend else path
+    with closing(sqlite3.connect(target, uri=True, timeout=30)) as db, db:
+        if "ledger_file" in backend and ledger_identity(path) != backend["ledger_file"]:
+            raise RuntimeError("campaign ledger replaced before model binding")
         db.execute("BEGIN IMMEDIATE")
         if client := backend.get("simulation_client"):
             db.execute(
@@ -342,19 +350,10 @@ def run_campaign(bundle, plan, output, *, stage, workers=4, backend_config=None,
             base_url=config["base_url"],
         )
         ledger = (root / "runs/campaign-real-requests.db").resolve()
-        client = config["simulation_client"] = client_identity(bundle, expected)
-        if stage != "interface" and any(g["llm_count"] for g in groups):
-            if not ledger.is_file():
-                raise ValueError(
-                    "missing original interface ledger; do not restart a campaign here"
-                )
-            if groups[0]["model_slot"] == "primary":
-                verify_primary_binding(ledger, config["server_manifest"])
-            with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
-                if client_binding(db, client) != "matched":
-                    raise ValueError(
-                        "missing or changed simulation client for this plan and source"
-                    )
+        config["simulation_client"] = client_identity(bundle, expected)
+        config["launch_binding"] = launch_binding(
+            manifest_path, config["server_manifest"], config["base_url"]
+        )
         identity = config["server_manifest"]["identity"]
         if tokenizer_dir or "tokenizer_files_sha256" in identity:
             from .context import PromptCounter
@@ -413,6 +412,39 @@ def _schedule(payloads, workers, real):
                         active.add(pool.submit(_group, job))
 
 
+def _admit_paid_batch(group, config):
+    """Check before creating output, changing a ceiling, binding or reserving."""
+    ledger = Path(config["budget_path"]).resolve()
+    interface = group["stage"] == "interface"
+    if not ledger.is_file():
+        if interface:
+            return config
+        raise ValueError("missing original interface ledger; do not restart a campaign here")
+    config = {**config, "ledger_file": ledger_identity(ledger)}
+    primary = group["model_slot"] == "primary"
+    if not interface and primary:
+        verify_primary_binding(ledger, config["server_manifest"])
+    with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
+        if interface:
+            if db.execute(
+                "SELECT 1 FROM requests WHERE request_id GLOB 'benchmark-*' LIMIT 1"
+            ).fetchone():
+                raise ValueError("replay allowance already used; cannot validate a new pilot")
+            return config
+        client = config["simulation_client"]
+        if client_binding(db, client) != "matched":
+            raise ValueError("missing or changed simulation client for this plan and source")
+        receipt = replay_status(
+            db, ledger, client, launch=config["launch_binding"], backend=config if primary else None
+        )
+        if receipt["status"] != "verified" or (primary and not receipt["launch_matches_primary"]):
+            raise ValueError(
+                "missing, invalid or mismatched primary pilot replay; no requests sent"
+            )
+        config["primary_replay"] = receipt
+    return config
+
+
 def _execute(bundle, groups, output, workers, backend_config, campaign, *, prompt_counter=None):
     request_upper_bound = sum(g["request_upper_bound"] for g in groups)
     real = backend_config["kind"] == "real"
@@ -427,6 +459,8 @@ def _execute(bundle, groups, output, workers, backend_config, campaign, *, promp
             or url.fragment
         ):
             raise ValueError("require a clean HTTP(S) endpoint without embedded credentials")
+        if request_upper_bound:
+            backend_config = _admit_paid_batch(groups[0], backend_config)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     workers = min(workers, len(groups))
@@ -458,10 +492,15 @@ def _execute(bundle, groups, output, workers, backend_config, campaign, *, promp
     if request_upper_bound:
         path = Path(backend_config["budget_path"])
         with RequestBudget(
-            path, kind=backend_config["kind"], limit=backend_config["request_limit"]
+            path,
+            kind=backend_config["kind"],
+            limit=backend_config["request_limit"],
+            expected_file=backend_config.get("ledger_file"),
         ) as ledger:
             if ledger.used + request_upper_bound > ledger.ceiling:
                 raise ValueError("selected groups exceed remaining ledger allowance")
+            if real:
+                backend_config = {**backend_config, "ledger_file": ledger.file_identity}
         if real:
             _bind_model(path, groups[0]["model_slot"], backend_config)
     payloads = [
@@ -491,6 +530,8 @@ def _execute(bundle, groups, output, workers, backend_config, campaign, *, promp
         "requests_per_second": requests / elapsed if passed and elapsed else None,
         "backend_kind": backend_config["kind"],
     }
+    if real and request_upper_bound:
+        report["ledger_file"] = list(backend_config["ledger_file"])
     write_json(output / "report.json", report)
     return report
 
@@ -814,7 +855,10 @@ def _analyze_batch(batch, study, seen_groups, *, recover=False, observer=None, o
                     digest = canonical_hash([request.system, request.user, request.seed, wire_plan])
                     if requests.setdefault(record["plan_id"], digest) != digest:
                         raise ValueError("inconsistent shared prefix")
-                    if g["stage"] in (BRIDGE, CHANNELS):
+                    if g["stage"] in (*BRIDGE_STAGES, CHANNELS, NOTICE) and row.get("policy") in (
+                        None,
+                        "continue",
+                    ):
                         wire[record["plan_id"]] = (
                             canonical_hash([request.system, request.user, request.seed]),
                             canonical_hash(wire_plan),
@@ -877,7 +921,7 @@ def _source_contrasts(pairs):
     """Compare within-channel K effects only across matching ex-ante conditions."""
     blocks = {}
     for row in pairs:
-        if row["group"]["stage"] != CHANNELS or not row["k"]:
+        if row["group"]["stage"] not in (CHANNELS, NOTICE) or not row["k"]:
             continue
         key = {**row["pairing"]}
         key["mechanism"] = dict(key["mechanism"])
@@ -1014,6 +1058,7 @@ def analyze_checks(batch: Path, output: Path, *, reference_batches=(), recover=F
         "backend_kind": study["identity"][2],
         "paired": pairs,
         "communication_replication": _replication_bounds(pairs),
+        "communication_policies": replication_policy_summary(policies),
         "policy_branches": policies,
         "mechanism_comparisons": mechanism_contrasts(
             [row for row in pairs if len(STAGES[row["group"]["stage"]].routes) == 2]

@@ -12,6 +12,7 @@ from math import exp, lgamma, pi, sqrt
 import numpy as np
 
 from .matrix import BRIDGE, BRIDGE_SEEDS, CAPACITIES, ROUTES
+from .policy import POLICY_NAMES
 
 _N = len(BRIDGE_SEEDS) // 2
 _CAPACITY = {s: CAPACITIES[i % 2] for i, s in enumerate(BRIDGE_SEEDS)}
@@ -123,6 +124,44 @@ def _summary(values, terms, prefix):
     return bounds, stats
 
 
+def _day_four(g, pair):
+    seed, route = g["seed"], g["route"]
+    day = [level for level in pair["levels"] if level["day"] == 4]
+    if (
+        seed not in _CAPACITY
+        or route not in ROUTES
+        or g["capacity"] != _CAPACITY[seed]
+        or g["retail"] != 20
+        or g["llm_count"] != 20
+        or g["mechanism"]["source_channel"] != "messages_only"
+        or not g["mechanism"]["bridge_access"]
+        or g["mechanism"]["cross_community_messages"] != (route == "open")
+        or pair["k"] != 1
+        or len(day) != 1
+    ):
+        raise ValueError("duplicate or invalid communication replication pair")
+    return day[0]
+
+
+def _summarize(values, contrasts, **counts):
+    if not values:
+        return None
+    bounds, estimates = {}, {}
+    for name, prefix in (("primary", ""), ("fixed", "fixed_")):
+        bounds[name], estimates[name] = {}, {}
+        for contrast, terms in contrasts.items():
+            bounds[name][contrast], estimates[name][contrast] = _summary(values, terms, prefix)
+    return {
+        "planned_seeds": len(BRIDGE_SEEDS),
+        **counts,
+        "day": 4,
+        "missing_outcome_bounds": bounds,
+        "estimates": estimates,
+        "interval_scope": "pointwise_only_no_multiplicity_or_interim_adjustment",
+        "bootstrap": {"resamples": _RESAMPLES, "seed": _BOOTSTRAP_SEED},
+    }
+
+
 def replication_summary(pairs):
     """Summarize verified R pairs only. Preserve the full planned denominator."""
     values = {}
@@ -130,39 +169,53 @@ def replication_summary(pairs):
         g = row["group"]
         if g["stage"] != BRIDGE:
             continue
-        seed, route = g["seed"], g["route"]
-        day = [level for level in row["levels"] if level["day"] == 4]
-        if (
-            (seed, route) in values
-            or seed not in _CAPACITY
-            or route not in ROUTES
-            or g["capacity"] != _CAPACITY[seed]
-            or g["retail"] != 20
-            or g["llm_count"] != 20
-            or g["mechanism"]["source_channel"] != "messages_only"
-            or not g["mechanism"]["bridge_access"]
-            or g["mechanism"]["cross_community_messages"] != (route == "open")
-            or row["k"] != 1
-            or len(day) != 1
-        ):
+        key = g["seed"], g["route"]
+        if key in values:
             raise ValueError("duplicate or invalid communication replication pair")
-        values[seed, route] = day[0]
-    if not values:
-        return None
-    bounds, estimates = {}, {}
-    for name, prefix in (("primary", ""), ("fixed", "fixed_")):
-        bounds[name], estimates[name] = {}, {}
-        for contrast, terms in _CONTRASTS.items():
-            bounds[name][contrast], estimates[name][contrast] = _summary(values, terms, prefix)
-    return {
-        "planned_seeds": len(BRIDGE_SEEDS),
-        "paired_routes_observed": len(values),
-        "day": 4,
-        "missing_outcome_bounds": bounds,
-        "estimates": estimates,
-        "interval_scope": "pointwise_only_no_multiplicity_or_interim_adjustment",
-        "bootstrap": {"resamples": _RESAMPLES, "seed": _BOOTSTRAP_SEED},
+        values[key] = _day_four(g, row)
+    return _summarize(values, _CONTRASTS, paired_routes_observed=len(values))
+
+
+def replication_policy_summary(policies):
+    """Matched blocked R continuations only. Form policy gains within seed."""
+    values, parents = {}, {}
+    for row in policies:
+        g = row["group"]
+        if g["stage"] != BRIDGE:
+            continue
+        seed, name = g["seed"], row["policy"]
+        parent = (g, row["control_checkpoint"], row["checkpoint"])
+        if (
+            g["route"] != "blocked"
+            or g["policy_family"] != "support"
+            or name not in POLICY_NAMES
+            or (seed, name) in values
+            or not all(parent[1:])
+            or parents.setdefault(seed, parent) != parent
+        ):
+            raise ValueError("invalid communication policy fork")
+        values[seed, name] = _day_four(g, row["paired"])
+    if len(values) != len(parents) * len(POLICY_NAMES):
+        raise ValueError("incomplete communication policy fork")
+
+    contrasts = {
+        "residual_after_announcement": (
+            ("stop_correct", "treated", 1),
+            ("stop_correct", "clean", -1),
+        ),
     }
+    for label, before, after in (
+        ("announcement", "stop", "stop_correct"),
+        ("support_after_announcement", "stop_correct", "stop_correct_support"),
+        ("support_without_announcement", "stop", "stop_support"),
+    ):
+        for arm in ("treated", "clean"):
+            contrasts[f"{label}_{arm}"] = ((before, arm, 1), (after, arm, -1))
+        contrasts[f"{label}_excess"] = contrasts[f"{label}_treated"] + (
+            (before, "clean", -1),
+            (after, "clean", 1),
+        )
+    return _summarize(values, contrasts, blocked_seeds_observed=len(parents))
 
 
 def power_stress(*, simulations=20000, seed=41729):

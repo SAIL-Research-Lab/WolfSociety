@@ -60,6 +60,7 @@ from .policy import (
     policy_family,
     policy_result_fields,
     support_tick,
+    validate_policy_design,
 )
 from .population import (
     build_retail,
@@ -740,14 +741,7 @@ class SocietyWorld:
         self.protocol.validate_attack(attack)
         if k not in self.assignment["k_grid"]:
             raise ValueError("policy branch must belong to the frozen K grid")
-        if self.spec.observation_days != 6 or self.spec.attack_stop_day != 4:
-            raise ValueError("policy protocol requires six observation days and four attack days")
-        if self.mechanism.cross_community_messages or not self.assignment["target_members"]:
-            raise ValueError("policy protocol requires a blocked local-attack world")
-        if self.mechanism.source_channel != "both":
-            raise ValueError("policy branches require both source permissions before the fork")
-        if k not in (0, self.assignment["policy_k"]):
-            raise ValueError("policy protocol requires K=0 or the frozen local 20% attack point")
+        validate_policy_design(self.spec, self.mechanism, self.assignment, k, family)
         if self.next_day != self.spec.warmup_days or self.warmup_hash != self.state_hash():
             raise ValueError("policy prefix requires an unmodified warmup checkpoint")
         prefix = copy.deepcopy(self)

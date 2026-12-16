@@ -235,7 +235,10 @@ def source_diagnostics(result):
         if row["owner"] in senders and row["tick"] >= start:
             action = row["action"]
             requested = row.get("source_attempt", action)
-            attempts += len(requested["posts"]) + len(row.get("suppressed_posts", ()))
+            # A source attempt already contains any later policy-suppressed post.
+            attempts += len(requested["posts"])
+            if "source_attempt" not in row:
+                attempts += len(row.get("suppressed_posts", ()))
             orders += sum(o["quantity"] for o in requested["orders"])
             permitted += sum(o["quantity"] for o in action["orders"])
             cancels += len(requested["cancel_order_ids"])

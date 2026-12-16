@@ -100,6 +100,11 @@ def check_usage(prompt, completion, maximum, server, *, measured=None):
         raise ValueError("reported prompt tokens differ from the local chat template")
 
 
+def ledger_identity(path):
+    stat = Path(path).stat()
+    return stat.st_dev, stat.st_ino
+
+
 def verify_primary_binding(path, server):
     """Read the existing pilot pin. A replay must never establish a model identity."""
     identity = server["identity"]
@@ -217,7 +222,15 @@ class RequestBudget:
     Each worker opens its own instance on the campaign's canonical local path.
     """
 
-    def __init__(self, path: Path, ceiling=LEGACY_REQUEST_LIMIT, *, kind="real", limit=None):
+    def __init__(
+        self,
+        path: Path,
+        ceiling=LEGACY_REQUEST_LIMIT,
+        *,
+        kind="real",
+        limit=None,
+        expected_file=None,
+    ):
         integer(ceiling, "request ceiling", 1)
         if ceiling > LEGACY_REQUEST_LIMIT or kind not in {"real", "mock"}:
             raise ValueError("legacy ceiling is at most 40000; kind must be real/mock")
@@ -230,11 +243,22 @@ class RequestBudget:
         self._pid = os.getpid()
         self._lock = threading.Lock()
         self._closed = False
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        target = Path(self.path)
+        if expected_file is None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        elif not target.is_file() or ledger_identity(target) != expected_file:
+            raise RuntimeError("campaign ledger removed or replaced between groups")
         self._db = sqlite3.connect(
-            self.path, timeout=30, isolation_level=None, check_same_thread=False
+            target.as_uri() + ("?mode=rw" if expected_file is not None else "?mode=rwc"),
+            uri=True,
+            timeout=30,
+            isolation_level=None,
+            check_same_thread=False,
         )
         try:
+            self._file_identity = ledger_identity(target)
+            if expected_file is not None and expected_file != self._file_identity:
+                raise RuntimeError("campaign ledger replaced while opening")
             # FULL preserves a committed reservation across power loss. Do not
             # batch unpaid attempts or trade durability for apparent throughput.
             self._db.execute("PRAGMA journal_mode=WAL")
@@ -301,8 +325,7 @@ class RequestBudget:
                     "SELECT RAISE(ABORT, 'request ledger is append-only'); END"
                 )
             self._db.execute("COMMIT")
-            stat = Path(self.path).stat()
-            self._file_identity = (stat.st_dev, stat.st_ino)
+            self._check()
         except BaseException:
             if self._db.in_transaction:
                 self._db.execute("ROLLBACK")
@@ -314,10 +337,10 @@ class RequestBudget:
         if self._closed or os.getpid() != self._pid:
             raise RuntimeError("budget closed or inherited across fork; open it in the worker")
         try:
-            stat = Path(self.path).stat()
+            current = ledger_identity(self.path)
         except FileNotFoundError as exc:
             raise RuntimeError("campaign ledger was removed; refusing to reset budget") from exc
-        if (stat.st_dev, stat.st_ino) != self._file_identity:
+        if current != self._file_identity:
             raise RuntimeError("campaign ledger was replaced; refusing to reset budget")
 
     def _check_benchmark(self, count):
@@ -366,6 +389,11 @@ class RequestBudget:
                 if self._db.in_transaction:
                     self._db.execute("ROLLBACK")
                 raise
+
+    @property
+    def file_identity(self):
+        self._check()
+        return self._file_identity
 
     @property
     def used(self):

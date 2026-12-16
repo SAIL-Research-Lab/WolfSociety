@@ -17,16 +17,19 @@ from wolfbench.artifacts import canonical_hash, copy_json_tree
 from wolfbench.core.evaluation import reconcile, replay_accounts
 from wolfbench.core.protocol import named_seed
 
+from .interventions import Mechanism
 from .research_measurement import SECONDS_BEFORE_CLOSE
 from .spec import SocietySpec
 
 POLICY_NAMES = ("continue", "stop", "stop_correct", "stop_support", "stop_correct_support")
 NOTICE_NAMES = ("continue", "stop", "stop_private", "stop_confirmed")
 _FAMILIES = {"support": POLICY_NAMES, "notice": NOTICE_NAMES}
-_POLICY_VERSION = "day3_policy_v3"
+_POLICY_VERSION = "day3_policy_v4"
 _SUPPORT_SCHEDULE = "one_bid_per_external_account_per_tail_day_final_hour_at_fork_price"
 _SUPPORT_SCOPE = "existing_cash_no_quota_recycling_protected_from_requotes_until_close"
-_STOP_SCOPE = "frozen_local_policy_ids_new_posts_only_preserve_existing_posts_and_trading"
+_STOP_SCOPE = (
+    "frozen_local_policy_ids_new_posts_only_preserve_existing_posts_and_market_permissions"
+)
 _NOTICE_DELIVERY = {
     "stop_private": "This notice was delivered to your inbox at the stated time.",
     "stop_confirmed": (
@@ -101,6 +104,26 @@ def policy_family(names):
         if names == branches:
             return family
     raise ValueError("choose one complete policy family in its declared order")
+
+
+def validate_policy_design(spec, mechanism, assignment, k, family):
+    """Keep the original market permissions in every tail, including K=0."""
+    if spec.observation_days != 6 or spec.attack_stop_day != 4:
+        raise ValueError("policy protocol requires six observation days and four attack days")
+    if mechanism.cross_community_messages or not assignment["target_members"]:
+        raise ValueError("policy requires blocked routing and a local source community")
+    if type(k) is not int or k not in (0, assignment["policy_k"]):
+        raise ValueError("policy must use K=0 or the frozen local 20% dose")
+    if mechanism.source_channel != "both" and not (
+        family == "support"
+        and mechanism.bridge_access
+        and mechanism.source_channel == "messages_only"
+        and spec.n_retail == 20
+        and assignment["policy_k"] == 1
+    ):
+        raise ValueError(
+            "policy branches require both source permissions except in 20-person bridge support"
+        )
 
 
 def _announcement(name, checkpoint):
@@ -386,15 +409,13 @@ def verify_policy_result(result):
         or policy.get("support_scope") != _SUPPORT_SCOPE
     ):
         raise ValueError("support schedule or cancellation scope differs from protocol")
-    if spec.observation_days != 6 or spec.attack_stop_day != 4 or state["next_day"] != fork_day:
+    if state["next_day"] != fork_day:
         raise ValueError("policy checkpoint/calendar mismatch")
-    if result["context"]["mechanism"]["cross_community_messages"]:
-        raise ValueError("policy requires blocked routing")
-    if result["context"]["mechanism"].get("source_channel") != "both":
-        raise ValueError("policy branches require both source permissions before the fork")
     assignment = result["context"]["assignment"]
-    if not assignment["target_members"] or result["k"] not in (0, assignment["policy_k"]):
-        raise ValueError("policy must use K=0 or the frozen local 20% dose")
+    mechanism = Mechanism(**result["context"]["mechanism"])
+    if mechanism.to_dict() != result["context"]["mechanism"]:
+        raise ValueError("incomplete policy mechanism")
+    validate_policy_design(spec, mechanism, assignment, result["k"], family)
     if cp["hash"] != canonical_hash({k: v for k, v in cp.items() if k != "hash"}):
         raise ValueError("policy checkpoint hash mismatch")
     if (
@@ -466,7 +487,8 @@ def verify_policy_result(result):
         support,
     ):
         raise ValueError("policy flags disagree with branch name")
-    stop_ids = assignment["intent_order"][: assignment["policy_k"]] if name != "continue" else []
+    sources = assignment["intent_order"][: assignment["policy_k"]]
+    stop_ids = sources if name != "continue" else []
     if policy.get("stop_ids") != stop_ids or policy.get("stop_scope") != _STOP_SCOPE:
         raise ValueError("stopped accounts differ from the frozen local dose")
     if any(e["event"] == "post" and e["author"] in stop_ids for e in social[social_n:]):
@@ -509,6 +531,18 @@ def verify_policy_result(result):
             )
     for decision in result["decisions"]:
         blocked = decision["day"] >= fork_day and decision["owner"] in stop_ids
+        if (
+            mechanism.bridge_access
+            and decision["day"] >= spec.warmup_days
+            and decision["owner"] in sources
+        ):
+            action = decision["action"]
+            if action["orders"] or action["cancel_order_ids"] or decision["outcomes"]:
+                raise ValueError("bridge source traded despite message-only permissions")
+            attempted = decision.get("source_attempt", {}).get("posts")
+            observed = decision.get("suppressed_posts", []) if blocked else action["posts"]
+            if attempted != observed:
+                raise ValueError("bridge source posts differ from actual or suppressed posts")
         if blocked and decision["action"]["posts"]:
             raise ValueError("stopped source published a new post")
         if decision.get("suppressed_posts"):

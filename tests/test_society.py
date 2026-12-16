@@ -248,18 +248,20 @@ def test_matrix_and_exact_shared_warmup_budget(source):
         37128,
         264320,
         130560,
-        141440,
+        106080,
         35360,
         48960,
+        4160,
+        3840,
         41600,
+        38400,
         14560,
         29280,
         20800,
-        10400,
     ]
-    assert plan["budget"]["planned_requests_upper_bound"] == 774808
-    assert plan["budget"]["proposed_envelope"] == 852289
-    assert sum(g["request_upper_bound"] for g in plan["groups"]) == 774688
+    assert plan["budget"]["planned_requests_upper_bound"] == 775448
+    assert plan["budget"]["proposed_envelope"] == 852993
+    assert sum(g["request_upper_bound"] for g in plan["groups"]) == 775328
     both = {s["name"] for s in stages if len(s.get("routes", [])) == 2}
     groups = [g for g in plan["groups"] if g["stage"] in both]
     for opened, blocked in zip(groups[::2], groups[1::2], strict=True):

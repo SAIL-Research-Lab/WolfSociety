@@ -35,7 +35,15 @@ NOTICE = "correction_visibility"
 MECHANISM_SEEDS = (6001, 6114, 6227, 6340)
 BLOCKED = ("blocked",)
 BRIDGE = "communication_replication"
+CALIBRATION = "communication_calibration"
 BRIDGE_SEEDS = tuple(8001 + 113 * i for i in range(40))
+BRIDGE_STAGES = (BRIDGE, CALIBRATION)
+TAIL_STAGES = {
+    MAIN: POLICY,
+    NOTICE: "visibility_branches",
+    CALIBRATION: "calibration_branches",
+    BRIDGE: "communication_branches",
+}
 
 
 @dataclass(frozen=True)
@@ -55,17 +63,22 @@ STAGES = {
     "interface": Stage((20,), (101,), routes=("open",), capacities=(1.0,)),
     "development": Stage((20, 50), (101, 214, 327), (0, 0.2, 0.5, 1), paired_only=True),
     MAIN: Stage(tuple(GRID), CONFIRM),
+    # The fourth arm is the unchanged continuation in NOTICE. Never run it twice.
     CHANNELS: Stage(
-        tuple(GRID), MECHANISM_SEEDS, paired_only=True, routes=BLOCKED, channels=SOURCE_CHANNELS
+        tuple(GRID),
+        MECHANISM_SEEDS,
+        paired_only=True,
+        routes=BLOCKED,
+        channels=tuple(c for c in SOURCE_CHANNELS if c != "both"),
     ),
     NOTICE: Stage(tuple(GRID), MECHANISM_SEEDS, paired_only=True, routes=BLOCKED),
+    CALIBRATION: Stage((20,), (101, 214), channels=("messages_only",), paired_only=True),
     BRIDGE: Stage((20,), BRIDGE_SEEDS, channels=("messages_only",), paired_only=True),
     "mixed_controller_sensitivity": Stage((50,), CONFIRM[:4], (0, 0.2, 0.5), paired_only=True),
     "long_horizon_validation": Stage(
         (20, 100), (7001, 7114), days=30, paired_only=True, routes=BLOCKED, capacities=(1.0,)
     ),
     "second_model": Stage((50,), CONFIRM[:4], paired_only=True),
-    "planning_frequency_four": Stage((50,), CONFIRM[:2], cap=4, routes=BLOCKED, paired_only=True),
 }
 
 
@@ -116,7 +129,7 @@ def _split(stage, n, seed):
             return "scale_test"
         return "diagnostic" if seed == MECHANISM_SEEDS[0] else "replication"
     if stage != MAIN:
-        return "diagnostic" if stage in ("interface", "development") else "sensitivity"
+        return "diagnostic" if stage in ("interface", "development", CALIBRATION) else "sensitivity"
     if n == 100:
         return "scale_and_seed_test" if seed in CONFIRM[6:] else "scale_test"
     return "train" if seed in CONFIRM[:4] else "validation" if seed in CONFIRM[4:6] else "seed_test"
@@ -138,7 +151,7 @@ def _groups(name, stage):
         dose = POLICY_K[n]
         ks = [dose] if pilot else [0, dose] if stage.paired_only else list(GRID[n])
         family, policies = None, ()
-        if name == MAIN and route == "blocked":
+        if name in (MAIN, *BRIDGE_STAGES) and route == "blocked":
             family, policies = "support", POLICY_NAMES
         elif name == NOTICE:
             family, policies = "notice", NOTICE_NAMES
@@ -167,7 +180,7 @@ def _groups(name, stage):
                 cross_community_messages=route == "open",
                 source_channel=channel,
                 minimum_peer_access=name in (CHANNELS, NOTICE),
-                bridge_access=name == BRIDGE,
+                bridge_access=name in BRIDGE_STAGES,
             ).to_dict(),
             "policy_family": family,
             "policy_names": list(policies),
@@ -198,11 +211,12 @@ def experiment_budget():
             "k_grid_by_size": {str(g["retail"]): g["k_grid"] for g in groups},
             "requests_upper_bound": attempts,
         }
+        if name in BRIDGE_STAGES:
+            summary["bridge_access"] = True
         if name == BRIDGE:
-            summary.update(
-                bridge_access=True,
-                capacity_by_seed={str(g["seed"]): g["capacity"] for g in groups},
-            )
+            summary["capacity_by_seed"] = {str(g["seed"]): g["capacity"] for g in groups}
+        if name == CHANNELS:
+            summary["both_channel_continuation_from"] = NOTICE
         if name == "interface":
             summary.update(
                 requests_upper_bound=PILOT_ALLOWANCE,
@@ -212,12 +226,12 @@ def experiment_budget():
                 capacity=1.0,
             )
         stages.append(summary)
-        if name in (MAIN, NOTICE):
+        if name in TAIL_STAGES:
             parents = sum(len(g["policy_doses"]) for g in groups)
-            tails = POLICY_NAMES[1:] if name == MAIN else NOTICE_NAMES[1:]
+            tails = NOTICE_NAMES[1:] if name == NOTICE else POLICY_NAMES[1:]
             stages.append(
                 {
-                    "name": POLICY if name == MAIN else "visibility_branches",
+                    "name": TAIL_STAGES[name],
                     "runs_with": name,
                     "includes_matched_k0": True,
                     "parent_worlds": parents,
@@ -225,16 +239,16 @@ def experiment_budget():
                     "additional_trajectories": parents * len(tails),
                     "checkpoint_observation_day": 3,
                     "route": "blocked",
-                    "policy_k_by_size": {str(n): k for n, k in POLICY_K.items()},
+                    "policy_k_by_size": {str(n): POLICY_K[n] for n in stage.sizes},
                     "requests_upper_bound": sum(g["tail_request_upper_bound"] for g in groups),
                 }
             )
     total = sum(s["requests_upper_bound"] for s in stages)
     reserve = (total + 9) // 10
     return {
-        "schema_version": "retail_matrix_v3",
-        "measurement": "intraday_fixed_and_natural_v3",
-        "policy_protocol": "day3_policy_v3",
+        "schema_version": "retail_matrix_v4",
+        "measurement": "intraday_fixed_and_natural_v4",
+        "policy_protocol": "day3_policy_v4",
         "support_seconds_before_close": 3600,
         "delivery_windows": ["before_policy", "through_each_intraday_probe"],
         "max_retail_population": max(GRID),

@@ -15,6 +15,7 @@ from wolfbench.llm.backend import validate_server_manifest
 from .llm import LEGACY_REQUEST_LIMIT, RESEARCH_REQUEST_LIMIT
 from .matrix import campaign_plan, research_bundle
 from .population import build_retail, population_hash
+from .replay import launch_binding, replay_status
 from .spec import SocietySpec
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -190,16 +191,20 @@ def preflight(
         raise ValueError("model and revision require a server manifest")
     client = client_identity(bundle, plan)
     binding = "missing_unverified"
+    replay = {"status": binding, "scope": "primary_only", "secondary_replay_verified": False}
+    launch = launch_binding(server_manifest, server, base_url) if server else None
 
     def inspect(db):
-        nonlocal binding
+        nonlocal binding, replay
         binding = client_binding(db, client)
+        replay = replay_status(db, LEDGER, client, launch=launch)
 
     ledger = _ledger_snapshot(LEDGER, full, inspect=inspect)
     return {
         "plan_sha256": expected["plan_sha256"],
         "simulation_client": client,
         "client_binding": binding,
+        "primary_replay": replay,
         "groups": len(expected["groups"]),
         "budget": {
             "fresh_plan_upper_bound": budget["planned_requests_upper_bound"],
@@ -215,7 +220,8 @@ def preflight(
             "live_weights_and_tokenizer",
             "prompt_and_generation_limits",
             "gpu_memory_latency_and_throughput",
-            "replay_invariance",
+            *([] if replay.get("launch_matches_primary") else ["primary_replay_invariance"]),
+            "secondary_replay_invariance",
             "disk_required_for_remaining_groups",
             "remaining_group_selection",
         ],

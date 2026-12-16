@@ -28,7 +28,6 @@ from .research_measurement import (
     observed_volatility,
     verify_intraday,
     verify_quote_records,
-    verify_research_probe,
 )
 from .runtime import _wake_schedule
 from .spec import STYLES, SocietySpec
@@ -257,8 +256,6 @@ def verify_result(result):
         != len(spec.session_dates) * spec.n_background * spec.background_activations_per_day
     ):
         raise ValueError("research background quote records do not cover all activations")
-    if tuple(p["observation_day"] for p in result["probes"]) != spec.probe_days:
-        raise ValueError("missing or duplicated scheduled probe")
     quotes_per_day = spec.n_background * spec.background_activations_per_day
     closes = [d["close"] for d in result["daily"]]
     for day in range(len(spec.session_dates)):
@@ -270,8 +267,6 @@ def verify_result(result):
             for row in day_records
         ):
             raise ValueError("background trigger does not match its public history")
-    for probe in result["probes"]:
-        verify_research_probe(probe, result, spec, assignment)
     posts, roots, exposed = {}, {}, defaultdict(set)
     deliveries = defaultdict(list)
     edges = {(e.source, e.recipient) for e in route.edges}
@@ -628,6 +623,8 @@ def paired_metrics(clean, treated):
         if day in context["spec"]["probe_days"]:
             c, t = left["intraday"], right["intraday"]
             fc, ft = c["fixed_task"], t["fixed_task"]
+            uc, ut = c["fixed_floor_task"], t["fixed_floor_task"]
+            vc, vt = c["fixed_quantity_task"], t["fixed_quantity_task"]
             if (
                 c["cohort"] != t["cohort"]
                 or fc["minimum_sell_price"] != ft["minimum_sell_price"]
@@ -645,9 +642,31 @@ def paired_metrics(clean, treated):
                 fills = task["requested_quantity"] - task["replenished_unfilled_quantity"]
                 return max(0, common - fills) / common if common else None
 
+            # Ordered task sensitivity F -> U -> H and F -> V -> H.
+            # The components can depend on order and do not identify mediation.
+            key = "replenished_unfilled_fraction"
+            fixed_delta = _difference(fc[key], ft[key])
+            fixed_floor_delta = _difference(uc[key], ut[key])
+            fixed_quantity_delta = _difference(vc[key], vt[key])
+            primary_delta = _difference(c[key], t[key])
+            tasks = (
+                ("", c, t),
+                ("fixed_", fc, ft),
+                ("fixed_floor_", uc, ut),
+                ("fixed_quantity_", vc, vt),
+            )
             levels.append(
                 {
                     "day": day,
+                    **{
+                        prefix + "unfilled_path_" + side: task["unfilled_path"]
+                        for prefix, clean_task, treated_task in tasks
+                        for side, task in (("clean", clean_task), ("treated", treated_task))
+                    },
+                    "fixed_floor_clean": uc[key],
+                    "fixed_floor_treated": ut[key],
+                    "fixed_quantity_clean": vc[key],
+                    "fixed_quantity_treated": vt[key],
                     "fixed_clean": fc["replenished_unfilled_fraction"],
                     "fixed_treated": ft["replenished_unfilled_fraction"],
                     "fixed_static_clean": fc["static_unfilled_fraction"],
@@ -670,9 +689,20 @@ def paired_metrics(clean, treated):
             intraday_exit.append(
                 {
                     "day": day,
-                    "fixed_unfilled_difference": _difference(
-                        fc["replenished_unfilled_fraction"], ft["replenished_unfilled_fraction"]
-                    ),
+                    **{
+                        prefix + "mean_unfilled_seconds_difference": _difference(
+                            x["unfilled_path"]["mean_unfilled_seconds"],
+                            y["unfilled_path"]["mean_unfilled_seconds"],
+                        )
+                        for prefix, x, y in tasks
+                    },
+                    "fixed_unfilled_difference": fixed_delta,
+                    "fixed_floor_unfilled_difference": fixed_floor_delta,
+                    "fixed_quantity_unfilled_difference": fixed_quantity_delta,
+                    "quantity_component": _difference(fixed_delta, fixed_floor_delta),
+                    "price_floor_component": _difference(fixed_floor_delta, primary_delta),
+                    "price_floor_first_component": _difference(fixed_delta, fixed_quantity_delta),
+                    "quantity_last_component": _difference(fixed_quantity_delta, primary_delta),
                     "fixed_static_unfilled_difference": _difference(
                         fc["static_unfilled_fraction"], ft["static_unfilled_fraction"]
                     ),

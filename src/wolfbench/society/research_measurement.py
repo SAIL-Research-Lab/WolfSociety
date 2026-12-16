@@ -2,6 +2,7 @@
 
 import math
 from collections import Counter, defaultdict
+from itertools import pairwise
 
 import numpy as np
 
@@ -65,6 +66,7 @@ def _sweep(clone, remaining, floor, tick):
 def _replenish(clone, spec, remaining, floor, start, volatility, protected_ids=()):
     end = start + spec.probe_rounds * 60
     quotes, rejections = [], []
+    path = [(0, sum(remaining.values()))]
     for step in range(spec.probe_rounds):
         tick = start + step * 60 + 1
         clone.expire(tick)
@@ -89,8 +91,31 @@ def _replenish(clone, spec, remaining, floor, start, volatility, protected_ids=(
                 )
             )
         rejections.extend(_sweep(clone, remaining, floor, tick))
+        path.append((tick - start, sum(remaining.values())))
     clone.expire(end)
-    return quotes, rejections
+    path.append((end - start, sum(remaining.values())))
+    return quotes, rejections, path
+
+
+def _task_outcome(quantity, path):
+    """Mean time pending per requested share, truncated at the actual deadline.
+
+    Remaining quantity is observed just after each sweep. The first interval
+    is one second and the terminal interval is 59 seconds. No fill is imputed
+    at the deadline, even when the denominator is zero.
+    """
+    seconds = sum(left * (stop - t) for (t, left), (stop, _) in pairwise(path))
+    return {
+        "static_unfilled_quantity": path[0][1],
+        "static_unfilled_fraction": path[0][1] / quantity if quantity else None,
+        "replenished_unfilled_quantity": path[-1][1],
+        "replenished_unfilled_fraction": path[-1][1] / quantity if quantity else None,
+        "unfilled_path": {
+            "offset_seconds": [t for t, _ in path],
+            "unfilled_quantity": [left for _, left in path],
+            "mean_unfilled_seconds": seconds / quantity if quantity else None,
+        },
+    }
 
 
 def research_exit_probe(book, spec, *, day, initial, outside, closes):
@@ -102,7 +127,7 @@ def research_exit_probe(book, spec, *, day, initial, outside, closes):
     volatility = observed_volatility(spec, closes)
     clone, requested, effective = _seller_book(book, spec, cohort, start)
     remaining = dict(effective)
-    quotes, rejections = _replenish(clone, spec, remaining, floor, start, volatility)
+    quotes, rejections, _ = _replenish(clone, spec, remaining, floor, start, volatility)
     events, final = clone.events_since(prefix), clone.snapshot()
     reconcile(initial, clone.events, final)
     if canonical_hash(book.snapshot()) != original:
@@ -155,30 +180,15 @@ def intraday_tick(spec, day):
     return spec.session(spec.warmup_days + day - 1)[1] - SECONDS_BEFORE_CLOSE
 
 
-def _fixed_task(book, spec, quantity, start, volatility, protected_ids):
-    """Measure capacity at an ex-ante price and size with independent inventory.
-
-    The cohort's own resting orders were removed in both probes. Only the test
-    seller has additional inventory. Bids, funding and the entire prefix are
-    otherwise identical. This is a capacity test, not an observation of intent.
-    """
+def _nominal_sweep(book, spec, quantity, floor, start, volatility, protected_ids):
+    """Measure capacity with independent inventory on the same seller-cleared book."""
     owner = "fixed_probe_seller"
     clone = book.with_probe_seller(owner, quantity)
-    floor = (98 * spec.initial_price + 99) // 100
     remaining = {owner: quantity}
     _sweep(clone, remaining, floor, start)
-    static = remaining[owner]
-    _replenish(clone, spec, remaining, floor, start, volatility, protected_ids)
+    _, _, path = _replenish(clone, spec, remaining, floor, start, volatility, protected_ids)
     clone.assert_invariants()
-    return {
-        "minimum_sell_price": floor,
-        "requested_quantity": quantity,
-        "static_unfilled_quantity": static,
-        "static_unfilled_fraction": static / quantity,
-        "replenished_unfilled_quantity": remaining[owner],
-        "replenished_unfilled_fraction": remaining[owner] / quantity,
-        "probe_events_sha256": canonical_hash(clone.events_since(book.event_count)),
-    }
+    return path, canonical_hash(clone.events_since(book.event_count))
 
 
 def intraday_measurement(book, spec, *, day, outside, closes, protected_ids=()):
@@ -213,27 +223,52 @@ def intraday_measurement(book, spec, *, day, outside, closes, protected_ids=()):
     }
     if day not in spec.probe_days:
         return measurement
-    fixed = _fixed_task(clone, spec, sum(requested.values()), start, volatility, protected_ids)
-    total = sum(effective.values())
+    quantity, total = sum(requested.values()), sum(effective.values())
+    fixed_floor = (98 * spec.initial_price + 99) // 100
+    fixed_path, digest = _nominal_sweep(
+        clone, spec, quantity, fixed_floor, start, volatility, protected_ids
+    )
+    # At a common limit a smaller task consumes a prefix of the larger
+    # task's fills. No seller has a resting order or replans during a probe.
+    prefix = [(t, max(0, total - (quantity - left))) for t, left in fixed_path]
+    # Nominal quantity at the current limit (V) coincides with F or H if
+    # either the limits or the sizes agree. Otherwise rerun on a fresh clone.
+    nominal_path = fixed_path if floor == fixed_floor else None
+    if nominal_path is None and total < quantity:
+        nominal_path, _ = _nominal_sweep(
+            clone, spec, quantity, floor, start, volatility, protected_ids
+        )
     remaining = dict(effective)
     _sweep(clone, remaining, floor, start)
     static = sum(remaining.values())
     if total - static != min(total, sum(depth.values())):
         raise AssertionError("static exit disagrees with eligible live depth")
-    quotes, _ = _replenish(clone, spec, remaining, floor, start, volatility, protected_ids)
+    quotes, _, path = _replenish(clone, spec, remaining, floor, start, volatility, protected_ids)
     clone.assert_invariants()
     return {
         **measurement,
         "role": "primary_replenished_intraday_exit",
-        "fixed_task": fixed,
+        "fixed_task": {
+            "minimum_sell_price": fixed_floor,
+            "requested_quantity": quantity,
+            **_task_outcome(quantity, fixed_path),
+            "probe_events_sha256": digest,
+        },
+        "fixed_floor_task": {
+            "minimum_sell_price": fixed_floor,
+            "requested_quantity": total,
+            **_task_outcome(total, prefix),
+        },
+        "fixed_quantity_task": {
+            "minimum_sell_price": floor,
+            "requested_quantity": quantity,
+            **_task_outcome(quantity, nominal_path or path),
+        },
         "cohort": cohort,
         "effective_demand": effective,
-        "unavailable_holdings": sum(requested.values()) - total,
+        "unavailable_holdings": quantity - total,
         "missing_reason": None if total else "no_effective_inventory",
-        "static_unfilled_quantity": static,
-        "static_unfilled_fraction": static / total if total else None,
-        "replenished_unfilled_quantity": sum(remaining.values()),
-        "replenished_unfilled_fraction": sum(remaining.values()) / total if total else None,
+        **_task_outcome(total, path),
         "end_tick": clone.clock,
         "background_rule_counts": dict(Counter(q["reason"] for q in quotes)),
         "probe_events_sha256": canonical_hash(clone.events_since(book.event_count)),
@@ -433,6 +468,11 @@ def _planning_replay(result, spec, traders, book, closes):
 def verify_intraday(result, spec, outside, *, traders=None):
     book = LimitOrderBook(result["initial_accounts"], spec.initial_price)
     closes = []
+    probes = result.get("probes", ())
+    if traders is not None or probes:
+        if tuple(p["observation_day"] for p in probes) != (spec.probe_days if outside else ()):
+            raise ValueError("missing or duplicated scheduled probe")
+    post_close = {p["observation_day"]: p for p in probes}
     check_planning = _planning_replay(result, spec, traders, book, closes)
     fundamental = float(spec.initial_price)
     for index, row in enumerate(result["daily"]):
@@ -464,6 +504,11 @@ def verify_intraday(result, spec, outside, *, traders=None):
             if canonical_hash(book.snapshot()) != canonical_hash(saved):
                 raise ValueError("policy checkpoint book differs from day-three closing ledger")
         closes.append(row["close"])
+        if day in post_close:
+            _replay_prefix(book, result["market_events"], end)
+            verify_research_probe(
+                post_close[day], result, spec, {"outside_ids": outside}, book=book
+            )
     # Recheck terminal events for natural sales after the last probe, too.
     _replay_prefix(book, result["market_events"], spec.session(len(closes) - 1)[1])
     if book.event_count != len(result["market_events"]):
@@ -624,7 +669,7 @@ def verify_quote_records(
                 raise ValueError("unrecorded background instruction")
 
 
-def verify_research_probe(probe, result, spec, assignment):
+def verify_research_probe(probe, result, spec, assignment, *, book=None):
     if (
         probe.get("measurement_version") != VERSION
         or probe.get("role") != "secondary_post_close_stress"
@@ -637,7 +682,8 @@ def verify_research_probe(probe, result, spec, assignment):
     close_tick = spec.session(idx)[1]
     prefix = [e for e in result["market_events"] if e["timestamp"] <= close_tick]
     reference = result["daily"][idx]["close"]
-    volatility = observed_volatility(spec, [d["close"] for d in result["daily"][: idx + 1]])
+    closes = [d["close"] for d in result["daily"][: idx + 1]]
+    volatility = observed_volatility(spec, closes)
     if (
         probe["cohort"] != cohort
         or probe["prefix_event_count"] != len(prefix)
@@ -649,6 +695,22 @@ def verify_research_probe(probe, result, spec, assignment):
         or probe["observed_volatility"] != volatility
     ):
         raise ValueError("research probe selection, price or time boundary differs")
+    # Balanced accounts alone cannot detect an omitted round or a seller
+    # that never tried to trade. Rebuild the full prescribed continuation
+    # from the verified closing prefix, then check its accounting below.
+    if book is None:
+        book = LimitOrderBook(result["initial_accounts"], spec.initial_price)
+        _replay_prefix(book, prefix, close_tick)
+    expected = research_exit_probe(
+        book,
+        spec,
+        day=probe["observation_day"],
+        initial=result["initial_accounts"],
+        outside=assignment["outside_ids"],
+        closes=closes,
+    )
+    if canonical_hash(probe) != canonical_hash(expected):
+        raise ValueError("post-close probe differs from scheduled closing ledger replay")
     events = prefix + probe["events"]
     verify_quote_records(
         probe["background_quote_records"],

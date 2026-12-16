@@ -9,6 +9,8 @@ from wolfbench.artifacts import canonical_hash, read_json
 from wolfbench.society.design import validate_bundle
 from wolfbench.society.llm import RESEARCH_REQUEST_LIMIT, RequestBudget
 from wolfbench.society.matrix import (
+    BRIDGE,
+    CALIBRATION,
     CHANNELS,
     GRID,
     MAIN,
@@ -38,10 +40,11 @@ def test_frozen_jobs_and_rosters(study):
     assert sum(len(g["k_grid"]) for g in main) == 352
     assert sum(bool(g["policy_doses"]) for g in main) == 48
     assert sum(g["tail_request_upper_bound"] for g in main) == 130560
-    assert len(plan["groups"]) == len({canonical_hash(g) for g in plan["groups"]}) == 465
+    assert len(plan["groups"]) == len({canonical_hash(g) for g in plan["groups"]}) == 445
     assert any(g["isolated_senders_before"] for g in main)
     assert all(g["isolated_senders_before"] == g["isolated_senders_after"] for g in main)
     channels = select_groups(plan, CHANNELS, retail=20, seed=6340, capacity=1)
+    channels += select_groups(plan, NOTICE, retail=20, seed=6340, capacity=1)
     assert all(g["isolated_senders_before"] and not g["isolated_senders_after"] for g in channels)
     assert len({g["routing_network_hash"] for g in channels}) == 1
     assert len(channels) == 4
@@ -139,7 +142,25 @@ def test_parallel_end_to_end_policy_and_transport(study, tmp_path):
         analyze_checks(batch, tmp_path / "invalid")
 
 
-@pytest.mark.parametrize("stage, count", [(CHANNELS, 8), (NOTICE, 8)])
+def test_same_policy_design_in_calibration_and_replication_without_seed_overlap(study):
+    _, plan = study
+    diagnostic = select_groups(plan, CALIBRATION)
+    confirm = select_groups(plan, BRIDGE)
+    assert len(diagnostic) == 8 and len(confirm) == 80
+    assert {g["split"] for g in diagnostic} == {"diagnostic"}
+    assert {g["split"] for g in confirm} == {"replication"}
+    assert not {g["seed"] for g in confirm}.intersection(g["seed"] for g in diagnostic)
+    for g in confirm + diagnostic:
+        assert g["llm_count"] == g["retail"] == 20
+        assert g["mechanism"]["bridge_access"]
+        assert g["mechanism"]["source_channel"] == "messages_only"
+        blocked = g["route"] == "blocked"
+        assert g["policy_doses"] == ([0, 1] if blocked else [])
+        assert g["policy_names"] == (list(POLICY_NAMES) if blocked else [])
+        assert g["request_upper_bound"] == (1480 if blocked else 520)
+
+
+@pytest.mark.parametrize("stage, count", [(CHANNELS, 6), (NOTICE, 8)])
 def test_channel_and_visibility_audits(study, tmp_path, stage, count):
     source, plan = study
     batch = tmp_path / "batch"
@@ -153,6 +174,16 @@ def test_channel_and_visibility_audits(study, tmp_path, stage, count):
         len(r["intraday_exit"]) == 2 and len(r["natural_sells"]) == 6 for r in analysis["paired"]
     )
     if stage == CHANNELS:
+        assert len(analysis["source_comparisons"]["contrasts"]) == 2
+        assert not analysis["source_comparisons"]["interactions"]
+        assert [r["channel"] for r in analysis["source_comparisons"]["unmatched"]] == ["both"]
+        notice = tmp_path / "notice"
+        run_campaign(
+            source, plan, notice, stage=NOTICE, retail=20, seed=6340, capacity=0.5, workers=1
+        )
+        analysis = analyze_checks(batch, tmp_path / "combined", reference_batches=[notice])
+        assert len(analysis["paired"]) == 4
+        assert len(analysis["artifacts_verified_once"]) == 14
         assert len({g["group"]["roster_hash"] for g in report["groups"]}) == 1
         assert all(set(p["source_diagnostics"]) == {"clean", "treated"} for p in analysis["paired"])
         assert all(
@@ -179,7 +210,7 @@ def test_channel_and_visibility_audits(study, tmp_path, stage, count):
             )
             == 1
         )
-        assert not analysis["policy_branches"]
+        assert tuple(r["policy"] for r in analysis["policy_branches"]) == NOTICE_NAMES
     else:
         assert tuple(r["policy"] for r in analysis["policy_branches"]) == NOTICE_NAMES
         assert len(analysis["policy_comparisons"]) == 8

@@ -1,7 +1,7 @@
 {
-  "schema_version": "retail_matrix_v3",
-  "measurement": "intraday_fixed_and_natural_v3",
-  "policy_protocol": "day3_policy_v3",
+  "schema_version": "retail_matrix_v4",
+  "measurement": "intraday_fixed_and_natural_v4",
+  "policy_protocol": "day3_policy_v4",
   "support_seconds_before_close": 3600,
   "delivery_windows": [
     "before_policy",
@@ -202,7 +202,7 @@
         6227,
         6340
       ],
-      "warmup_groups": 96,
+      "warmup_groups": 72,
       "routes": [
         "blocked"
       ],
@@ -211,7 +211,6 @@
         1.0
       ],
       "source_channels": [
-        "both",
         "messages_only",
         "orders_only",
         "neither"
@@ -219,7 +218,7 @@
       "minimum_peer_access": true,
       "observation_days": 6,
       "daily_call_limit": 2,
-      "observation_worlds": 192,
+      "observation_worlds": 144,
       "k_grid_by_size": {
         "20": [
           0,
@@ -234,7 +233,8 @@
           4
         ]
       },
-      "requests_upper_bound": 141440
+      "requests_upper_bound": 106080,
+      "both_channel_continuation_from": "correction_visibility"
     },
     {
       "name": "correction_visibility",
@@ -302,6 +302,62 @@
         "100": 4
       },
       "requests_upper_bound": 48960
+    },
+    {
+      "name": "communication_calibration",
+      "sizes": [
+        20
+      ],
+      "llm_shares": [
+        1
+      ],
+      "seeds": [
+        101,
+        214
+      ],
+      "warmup_groups": 8,
+      "routes": [
+        "open",
+        "blocked"
+      ],
+      "capacities": [
+        0.5,
+        1.0
+      ],
+      "source_channels": [
+        "messages_only"
+      ],
+      "minimum_peer_access": false,
+      "observation_days": 6,
+      "daily_call_limit": 2,
+      "observation_worlds": 16,
+      "k_grid_by_size": {
+        "20": [
+          0,
+          1
+        ]
+      },
+      "requests_upper_bound": 4160,
+      "bridge_access": true
+    },
+    {
+      "name": "calibration_branches",
+      "runs_with": "communication_calibration",
+      "includes_matched_k0": true,
+      "parent_worlds": 8,
+      "branch_names": [
+        "stop",
+        "stop_correct",
+        "stop_support",
+        "stop_correct_support"
+      ],
+      "additional_trajectories": 32,
+      "checkpoint_observation_day": 3,
+      "route": "blocked",
+      "policy_k_by_size": {
+        "20": 1
+      },
+      "requests_upper_bound": 3840
     },
     {
       "name": "communication_replication",
@@ -421,6 +477,25 @@
       }
     },
     {
+      "name": "communication_branches",
+      "runs_with": "communication_replication",
+      "includes_matched_k0": true,
+      "parent_worlds": 80,
+      "branch_names": [
+        "stop",
+        "stop_correct",
+        "stop_support",
+        "stop_correct_support"
+      ],
+      "additional_trajectories": 320,
+      "checkpoint_observation_day": 3,
+      "route": "blocked",
+      "policy_k_by_size": {
+        "20": 1
+      },
+      "requests_upper_bound": 38400
+    },
+    {
       "name": "mixed_controller_sensitivity",
       "sizes": [
         50
@@ -536,45 +611,10 @@
         ]
       },
       "requests_upper_bound": 20800
-    },
-    {
-      "name": "planning_frequency_four",
-      "sizes": [
-        50
-      ],
-      "llm_shares": [
-        1
-      ],
-      "seeds": [
-        5001,
-        5114
-      ],
-      "warmup_groups": 4,
-      "routes": [
-        "blocked"
-      ],
-      "capacities": [
-        0.5,
-        1.0
-      ],
-      "source_channels": [
-        "both"
-      ],
-      "minimum_peer_access": false,
-      "observation_days": 6,
-      "daily_call_limit": 4,
-      "observation_worlds": 8,
-      "k_grid_by_size": {
-        "50": [
-          0,
-          2
-        ]
-      },
-      "requests_upper_bound": 10400
     }
   ],
-  "planned_requests_upper_bound": 774808,
-  "contingency_requests_10_percent": 77481,
-  "proposed_envelope": 852289,
+  "planned_requests_upper_bound": 775448,
+  "contingency_requests_10_percent": 77545,
+  "proposed_envelope": 852993,
   "automatic_execution": false
 }

@@ -12,6 +12,9 @@ from wolfbench.society import runtime
 from wolfbench.society.market import initial_accounts
 from wolfbench.society.research_measurement import (
     _replay_prefix,
+    _replenish,
+    _seller_book,
+    _sweep,
     background_diagnostic,
     intraday_measurement,
     intraday_tick,
@@ -105,6 +108,30 @@ def test_probe_reader_rejects_forged_measurement(field):
     else:
         forged[field] += 1
     with pytest.raises(ValueError):
+        verify_research_probe(forged, result, spec, {"outside_ids": outside})
+
+
+def test_balanced_but_idle_post_close_probe_cannot_replace_prescribed_sweeps():
+    spec, _, book, probe, result, outside, _ = case()
+    # Keeping a genuine clock-only suffix and a fully balanced final ledger
+    # used to let a no-op replace a complete 160-share sale.
+    idle = book.clone()
+    idle.expire(probe["start_tick"])
+    idle.expire(probe["end_tick"])
+    forged = {
+        **probe,
+        "events": idle.events_since(book.event_count),
+        "final_snapshot": idle.snapshot(),
+        "background_quote_records": [],
+        "filled": dict.fromkeys(probe["cohort"], 0),
+        "unfilled": probe["effective_demand"],
+        "unfilled_fraction": 1.0,
+        "cash_received": 0,
+        "vwap": None,
+        "slippage_fraction": None,
+    }
+    assert probe["unfilled_fraction"] == 0.0
+    with pytest.raises(ValueError, match="post-close probe"):
         verify_research_probe(forged, result, spec, {"outside_ids": outside})
 
 
@@ -229,7 +256,79 @@ def test_intraday_zero_demand_is_missing_and_halted_quotes_cannot_create_liquidi
         assert measured["unavailable_holdings"] == (0 if inventory else 160)
         assert measured["static_unfilled_fraction"] == (1 if inventory else None)
         assert measured["replenished_unfilled_fraction"] == (1 if inventory else None)
+        for task in (measured, measured["fixed_floor_task"]):
+            assert task["unfilled_path"]["mean_unfilled_seconds"] == (360 if inventory else None)
+        assert measured["fixed_task"]["unfilled_path"]["mean_unfilled_seconds"] == 360
+        assert (
+            measured["fixed_quantity_task"]["unfilled_path"]
+            == measured["fixed_task"]["unfilled_path"]
+        )
         assert measured["background_rule_counts"] == {"halt_volatility": spec.probe_rounds * 2}
+
+
+def test_fixed_floor_prefix_matches_order_by_order_and_counts_time_until_deadline():
+    spec = replace(study_spec(), background_order_quantity=10)
+    outside = [f"p{i:06d}" for i in range(4, 20)]
+    cohort = seller_cohort(spec, outside)
+    initial = initial_accounts(spec)
+    for owner, qty in zip(cohort, (0, 4, 22, 40), strict=True):
+        initial[owner]["inventory"] = qty
+    book = LimitOrderBook(initial, spec.initial_price)
+    t = intraday_tick(spec, 6)
+    book.submit("p000000", "sell", 1, 10100, timestamp=t - 9)
+    book.submit("p000001", "buy", 1, 10100, timestamp=t - 8)
+    book.submit("p000002", "buy", 10, 9950, timestamp=t - 3)
+    book.submit("p000003", "buy", 15, 9880, timestamp=t - 2)
+    book.submit(cohort[2], "sell", 15, 10600, timestamp=t - 1)
+    book.submit(cohort[1], "buy", 7, 9800, timestamp=t - 1)
+    m = intraday_measurement(book, spec, day=6, outside=outside, closes=[10000] * 6)
+    fixed, mid = m["fixed_task"], m["fixed_floor_task"]
+    assert m["features"]["minimum_sell_price"] == 9898
+    assert mid["minimum_sell_price"] == fixed["minimum_sell_price"] == 9800
+    assert mid["requested_quantity"] == sum(m["effective_demand"].values()) == 66
+    assert fixed["requested_quantity"] == 160
+
+    # Execute the smaller task with the actual sellers. Derive their pending
+    # time independently from fill timestamps, not the recorded step function.
+    clone, _, remaining = _seller_book(book, spec, cohort, t)
+    _sweep(clone, remaining, 9800, t)
+    _replenish(clone, spec, remaining, 9800, t, 0.0)
+    fills = [
+        (e["timestamp"] - t, e["quantity"])
+        for e in clone.events_since(book.event_count)
+        if e["type"] == "trade" and e["seller"] in cohort
+    ]
+    path = mid["unfilled_path"]
+    assert path["offset_seconds"] == [0, 1, 61, 121, 181, 241, 301, 360]
+    assert path["unfilled_quantity"] == [
+        66 - sum(q for tick, q in fills if tick <= offset) for offset in path["offset_seconds"]
+    ]
+    assert mid["replenished_unfilled_quantity"] == sum(remaining.values()) == 0
+    assert path["mean_unfilled_seconds"] == sum(tick * q for tick, q in fills) / 66
+    assert m["replenished_unfilled_quantity"] == 0
+    assert m["unfilled_path"]["mean_unfilled_seconds"] > path["mean_unfilled_seconds"]
+    # The 27 unfilled shares wait 360 s, including the final 59 s after the last bid.
+    assert fixed["replenished_unfilled_quantity"] == 27
+    assert (
+        fixed["unfilled_path"]["mean_unfilled_seconds"]
+        == (27 * 360 + 18 * sum(range(1, 360, 60))) / 160
+    )
+
+    # Replay the identical orders with every seller able to supply the full
+    # quantity. Their actual sweep must reproduce V on the constrained book.
+    nominal = m["fixed_quantity_task"]
+    assert nominal["requested_quantity"] == 160
+    assert nominal["minimum_sell_price"] == 9898
+    assert nominal["static_unfilled_quantity"] == 150
+    assert nominal["replenished_unfilled_quantity"] > fixed["replenished_unfilled_quantity"]
+    for owner in cohort:
+        initial[owner]["inventory"] = 40
+    full = LimitOrderBook(initial, spec.initial_price)
+    _replay_prefix(full, book.events, t)
+    reference = intraday_measurement(full, spec, day=6, outside=outside, closes=[10000] * 6)
+    assert reference["unavailable_holdings"] == 0
+    assert reference["fixed_quantity_task"] == nominal
+    assert reference["unfilled_path"] == nominal["unfilled_path"]
 
 
 def test_natural_sells_separate_partial_fills_censoring_rejections_and_absence():
@@ -299,6 +398,27 @@ def test_runtime_measurement_is_read_only_replay_verified_and_paired(tmp_path, m
     assert [row["day"] for row in paired["natural_sells"]] == list(range(1, 7))
     [probe] = paired["intraday_exit"]
     assert probe["day"] == 6
+    assert sum(
+        probe[k]
+        for k in ("fixed_unfilled_difference", "quantity_component", "price_floor_component")
+    ) == pytest.approx(probe["replenished_unfilled_difference"])
+    assert sum(
+        probe[k]
+        for k in (
+            "fixed_unfilled_difference",
+            "price_floor_first_component",
+            "quantity_last_component",
+        )
+    ) == pytest.approx(probe["replenished_unfilled_difference"])
+    level = paired["levels"][0]
+    assert probe["fixed_quantity_unfilled_difference"] == (
+        level["fixed_quantity_treated"] - level["fixed_quantity_clean"]
+    )
+    for prefix in ("", "fixed_", "fixed_floor_", "fixed_quantity_"):
+        assert probe[prefix + "mean_unfilled_seconds_difference"] == (
+            level[prefix + "unfilled_path_treated"]["mean_unfilled_seconds"]
+            - level[prefix + "unfilled_path_clean"]["mean_unfilled_seconds"]
+        )
     for kind in ("static", "replenished"):
         key = f"{kind}_unfilled_fraction"
         assert probe[f"{kind}_unfilled_difference"] == (
@@ -307,9 +427,16 @@ def test_runtime_measurement_is_read_only_replay_verified_and_paired(tmp_path, m
     contrast = _effect_contrast(paired, paired, "self")
     assert contrast["intraday_exit"][0]["replenished_unfilled_difference"] == 0
     assert contrast["natural_sells"][0]["filled_quantity_difference"] == 0
+    forged = deepcopy(treated)
+    forged["probes"][0]["background_quote_records"] = []
+    with pytest.raises(ValueError, match="post-close probe"):
+        verify_result(forged)
     for day, field, key in (
         (3, "intraday", "features"),
         (6, "intraday", "probe_events_sha256"),
+        (6, "intraday", "unfilled_path"),
+        (6, "intraday", "fixed_floor_task"),
+        (6, "intraday", "fixed_quantity_task"),
         (6, "natural_sells", "mean_observed_wait_seconds"),
     ):
         forged = deepcopy(treated)

@@ -22,14 +22,14 @@ from wolfbench.society.llm import (
     OUTPUT_TOKENS,
     RESEARCH_REQUEST_LIMIT,
     RequestBudget,
+    ledger_identity,
     verify_primary_binding,
 )
 from wolfbench.society.recovery import _verify_charges
+from wolfbench.society.replay import LEVELS, SAMPLE, launch_binding, register_replay
 from wolfbench.society.runner import _analyze_batch, _backend
 
 ROOT = Path(__file__).resolve().parents[1]
-LEVELS = (1, 2, 4, 8)
-SAMPLE = 30
 
 
 def sample_prompts(audit):
@@ -93,7 +93,7 @@ def _read_ledger(ledger):
     return closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True))
 
 
-def _verify_round(out, ledger, config, source, sample_hash, current, concurrency):
+def _verify_round(out, ledger, config, source, sample_hash, current, concurrency, request_ids):
     """Compare the actual paid requests and responses, not only a summary pass bit."""
     report = read_json(out / "benchmark.json")
     (stats,) = report["rounds"]
@@ -168,6 +168,7 @@ def _verify_round(out, ledger, config, source, sample_hash, current, concurrency
             ):
                 raise ValueError("replay payload, response or token usage differs")
             decisions[original] = decision
+            request_ids.add(request_id)
             prompt_tokens += usage["prompt_tokens"]
             completion_tokens += usage["completion_tokens"]
     if (
@@ -217,6 +218,8 @@ def sweep(
         raise ValueError("pilot request archive differs")
     if not ledger.is_file():
         raise ValueError("original ledger missing")
+    ledger_file = ledger_identity(ledger)
+    files = {}
     current = None
     campaign = (
         ledger.resolve() == (ROOT / "runs/campaign-real-requests.db").resolve()
@@ -227,15 +230,42 @@ def sweep(
         # potentially stale pass bit, before spending the replay allowance.
         if not server_manifest or not config.get("server_manifest") or "campaign" not in plan:
             raise ValueError("replay requires a verified pilot and launch manifest")
+        if not config.get("simulation_client") or not config.get("launch_binding"):
+            raise ValueError("pilot requires a bound simulation client and launch")
+        # Fingerprint evidence before independent verification and check it
+        # again when publishing the receipt, including the earliest round.
+        paths = [
+            batch / name
+            for name in (
+                "check_plan.json",
+                "report.json",
+                "inputs.json",
+                "source_manifest.json",
+                "environment.json",
+            )
+        ]
+        paths += [
+            path.parent / name
+            for name in ("group_report.json", "warmup.json", "topology_family.json")
+        ]
+        paths += [path, batch / group["worlds"][0]["path"], Path(__file__).resolve()]
+        files.update({p: file_sha256(p) for p in paths})
         _analyze_batch(batch, {}, set())
         with _read_ledger(ledger) as db:
             _verify_charges(db, batch, config, [group])
+        if run.get("ledger_file") != list(ledger_file):
+            raise ValueError("original ledger replaced after the pilot")
     if server_manifest:
         current = validate_server_manifest(
             server_manifest, model=config["model"], revision=config["revision"], base_url=base_url
         )
         if current != config["server_manifest"]:
             raise ValueError("replay server differs from the pilot")
+        if (
+            campaign
+            and launch_binding(server_manifest, current, base_url) != config["launch_binding"]
+        ):
+            raise ValueError("launch binding differs from the pilot")
         verify_primary_binding(ledger, current)
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != group["requests_sha256"]:
@@ -262,7 +292,7 @@ def sweep(
         raise ValueError("missing pilot decisions")
     if output.exists():
         raise FileExistsError(output)
-    with RequestBudget(ledger, limit=request_limit) as budget:
+    with RequestBudget(ledger, limit=request_limit, expected_file=ledger_file) as budget:
         budget.check_benchmark_capacity(len(LEVELS) * SAMPLE)
     output.mkdir(parents=True, exist_ok=False)
     sample = output / "sample.jsonl"
@@ -270,9 +300,13 @@ def sweep(
         for row in rows:
             stream.write(json.dumps(row) + "\n")
     sample_hash = file_sha256(sample)
+    files[sample] = sample_hash
+    request_ids = {r["request_id"] for r in records}
     baseline = canonical_hash(original) if compare else None
     results = []
     for concurrency in LEVELS:
+        if ledger_identity(ledger) != ledger_file:
+            raise ValueError("original ledger changed during sweep")
         if file_sha256(sample) != sample_hash or (
             current and file_sha256(server_manifest) != current["manifest_sha256"]
         ):
@@ -316,7 +350,11 @@ def sweep(
             status = benchmark_main(args)
         if status:
             raise RuntimeError(f"failed at concurrency {concurrency}; stopping sweep")
-        result = _verify_round(out, ledger, config, source, sample_hash, current, concurrency)
+        for name in ("benchmark.json", "requests.jsonl"):
+            files[out / name] = file_sha256(out / name)
+        result = _verify_round(
+            out, ledger, config, source, sample_hash, current, concurrency, request_ids
+        )
         results.append(result)
         if baseline is None:
             baseline = result["decision_hash"]
@@ -337,6 +375,15 @@ def sweep(
         "results": results,
     }
     write_json(output / "sweep.json", report)
+    if stable and compare and campaign:
+        summary = output / "sweep.json"
+        files[summary] = file_sha256(summary)
+        if (
+            read_json(summary) != report
+            or file_sha256(server_manifest) != current["manifest_sha256"]
+        ):
+            raise ValueError("replay report or launch changed before registration")
+        register_replay(ledger, ledger_file, config, report, files, request_ids)
     return report
 
 

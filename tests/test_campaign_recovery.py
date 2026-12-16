@@ -32,13 +32,13 @@ def test_entire_remaining_campaign_obeys_one_group_selectors(frozen, ledger):
     assert inventory["ledger"]["benchmark_remaining"] is None
     scope = inventory["campaign"]
     assert scope == inventory["selected"]
-    assert scope["remaining_groups"] == 465
-    assert scope["remaining_worlds"] == 1089
-    assert scope["remaining_extra_tails"] == 528
-    assert scope["remaining_group_requests"] == 774688
-    assert scope["remaining_tail_requests"] == 130560 + 48960
+    assert scope["remaining_groups"] == 445
+    assert scope["remaining_worlds"] == 1049
+    assert scope["remaining_extra_tails"] == 880
+    assert scope["remaining_group_requests"] == 775328
+    assert scope["remaining_tail_requests"] == 130560 + 48960 + 3840 + 38400
     assert scope["remaining_replay_upper_bound"] == 120
-    assert scope["remaining_with_10_percent_reserve"] == 852289
+    assert scope["remaining_with_10_percent_reserve"] == 852993
     assert scope["fits_authorized_limit_with_reserve"] is None
     assert inventory["ledger"]["full_sweep_fits_current_limits"] is None
     assert not inventory["automatic_execution"]
@@ -67,7 +67,7 @@ def test_no_quota_reset_and_no_double_count_for_replays(frozen, ledger):
     assert r["ledger"]["benchmark_remaining"] == 90
     assert r["ledger"]["full_sweep_fits_current_limits"] is False
     assert r["ledger"]["other_group_reservations"] == 1
-    assert r["campaign"]["remaining_requests_upper_bound"] == 774778
+    assert r["campaign"]["remaining_requests_upper_bound"] == 775418
     assert r["campaign"]["fits_current_limit_with_reserve"] is False
     assert r["campaign"]["fits_authorized_limit_with_reserve"] is True
 

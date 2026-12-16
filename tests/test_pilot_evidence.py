@@ -1,8 +1,10 @@
 """CPU-only launch and full pilot replay, using an in-process transport and temporary ledger."""
 
 import json
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -10,9 +12,10 @@ import pytest
 from scripts import tune_vllm
 from wolfbench.artifacts import file_sha256, read_json
 from wolfbench.llm.backend import HTTPResult, VLLMBackend, validate_server_manifest
-from wolfbench.society import runner
+from wolfbench.society import preflight, runner
 from wolfbench.society.llm import RequestBudget, hold_fixture
 from wolfbench.society.matrix import campaign_plan, select_groups
+from wolfbench.society.replay import launch_binding
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = dict(model="pilot", revision="a" * 40, base_url="http://localhost:8000/v1")
@@ -102,6 +105,10 @@ def test_full_pilot_replay_stops_at_first_mismatch(change, manifest, tmp_path, m
         request_limit=40000,
         budget_path=str(ledger),
         server_manifest=validate_server_manifest(manifest, **SERVER),
+        simulation_client=preflight.client_identity(*design),
+    )
+    config["launch_binding"] = launch_binding(
+        manifest, config["server_manifest"], SERVER["base_url"]
     )
     replay_ids = []
 
@@ -188,3 +195,112 @@ def test_full_pilot_replay_stops_at_first_mismatch(change, manifest, tmp_path, m
     assert len(replay_ids) == {"ledger": 0, "launch": 0, "none": 120}.get(change, 30)
     with RequestBudget(ledger) as db:
         assert db.ceiling == 40000 and db.used == run["logical_requests"] + len(replay_ids)
+    monkeypatch.setattr(VLLMBackend, "_send", lambda *_: pytest.fail("unexpected transport"))
+    group = {"stage": "development", "model_slot": "primary"}
+    second = {"stage": "second_model", "model_slot": "secondary"}
+    if change != "none":
+        for selected in (group, second):
+            with pytest.raises(ValueError, match="pilot replay"):
+                runner._admit_paid_batch(selected, config)
+        return
+    monkeypatch.setattr(preflight, "LEDGER", ledger)
+    status = preflight.preflight(*design, server_manifest=manifest, **SERVER)["primary_replay"]
+    assert status["status"] == "verified" and status["launch_matches_primary"]
+    assert not status["secondary_replay_verified"]
+    assert runner._admit_paid_batch(group, config)["primary_replay"] == status
+    with closing(sqlite3.connect(ledger)) as db:
+        for sql in ("DELETE FROM study_replay", "UPDATE study_replay SET proof='changed'"):
+            with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+                db.execute(sql)
+            db.rollback()
+    alternate = {**config, "launch_binding": "other"}
+    assert not runner._admit_paid_batch(second, alternate)["primary_replay"][
+        "launch_matches_primary"
+    ]
+    with pytest.raises(ValueError, match="pilot replay"):
+        runner._admit_paid_batch(group, alternate)
+    with pytest.raises(ValueError, match="pilot replay"):
+        runner._admit_paid_batch(group, {**config, "prompt_counter": {"changed": True}})
+    with pytest.raises(ValueError, match="allowance"):
+        runner._admit_paid_batch({"stage": "interface", "model_slot": "primary"}, config)
+    for evidence in [
+        pilot / "report.json",
+        pilot / run["groups"][0]["worlds"][0]["path"],
+        out / "sweep.json",
+        out / "sample.jsonl",
+        out / "c1/requests.jsonl",
+        out / "c8/benchmark.json",
+    ]:
+        original = evidence.read_bytes()
+        evidence.write_bytes(original + b" ")
+        with pytest.raises(ValueError, match="pilot replay"):
+            runner._admit_paid_batch(group, config)
+        evidence.write_bytes(original)
+    assert runner._admit_paid_batch(group, config)["primary_replay"] == status
+
+
+def test_launch_pin_ignores_timestamp_only(manifest, tmp_path):
+    original = read_json(manifest)
+
+    def binding(name, data, endpoint=SERVER["base_url"]):
+        path = tmp_path / name
+        path.write_text(json.dumps(data))
+        return launch_binding(path, validate_server_manifest(path, **SERVER), endpoint)
+
+    pin = binding("a", original)
+    assert binding("b", {**original, "created_at": "restart"}) == pin
+    assert binding("c", {**original, "cuda_visible_devices": "4,5"}) != pin
+    assert binding("d", original, "http://127.0.0.1:8000/v1") != pin
+
+
+def test_failed_interface_pin_never_authorizes_later_calls(tmp_path, design, manifest, monkeypatch):
+    root = tmp_path / "checkout"
+    (root / "research").mkdir(parents=True)
+    (root / "research/experiment-budget.json").write_text(json.dumps(design[1]["budget"]))
+    monkeypatch.setattr(runner, "__file__", str(root / "src/wolfbench/society/runner.py"))
+    monkeypatch.delenv("VLLM_API_KEY", raising=False)
+    ledger = root / "runs/campaign-real-requests.db"
+    paid = []
+
+    def fail(self, request, body, headers):
+        paid.append(request.request_id)
+        raise RuntimeError("injected pilot failure")
+
+    monkeypatch.setattr(VLLMBackend, "_send", fail)
+    config = dict(**SERVER, kind="real", server_manifest=manifest)
+    run = runner.run_campaign(
+        *design, root / "pilot", stage="interface", workers=1, backend_config=config
+    )
+    assert not run["engineering_passed"] and len(paid) == 1
+    with pytest.raises(ValueError, match="pilot replay"):
+        runner.run_campaign(
+            *design,
+            root / "next",
+            stage="development",
+            workers=1,
+            backend_config={**config, "request_limit": 855105},
+            seed=101,
+            retail=20,
+            llm_count=20,
+            capacity=0.5,
+            route="blocked",
+        )
+    assert not (root / "next").exists()
+    with RequestBudget(ledger) as db:
+        assert db.used == len(paid) == 1
+        assert db.ceiling == 40000
+
+
+def test_ledger_replacement_between_groups_fails_closed(tmp_path):
+    ledger = tmp_path / "old.db"
+    with RequestBudget(ledger) as original:
+        original.reserve(["paid"])
+        file = original.file_identity
+    ledger.rename(tmp_path / "retained.db")
+    with pytest.raises(RuntimeError, match="between groups"):
+        RequestBudget(ledger, expected_file=file)
+    assert not ledger.exists()
+    with RequestBudget(ledger) as replacement:
+        with pytest.raises(RuntimeError, match="between groups"):
+            RequestBudget(ledger, expected_file=file)
+        assert replacement.used == 0

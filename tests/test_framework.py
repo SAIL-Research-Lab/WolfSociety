@@ -15,7 +15,7 @@ def test_frozen_plan_cli_does_not_overwrite_an_existing_plan(capsys, tmp_path):
     summary = json.loads(capsys.readouterr().out)
     plan = read_json(path)
     assert summary["plan_sha256"] == plan["plan_sha256"]
-    assert summary["groups"] == 465 and not summary["formal_experiments_started"]
+    assert summary["groups"] == 445 and not summary["formal_experiments_started"]
     assert list(tmp_path.iterdir()) == [path]
     with pytest.raises(SystemExit) as error:
         main(args)

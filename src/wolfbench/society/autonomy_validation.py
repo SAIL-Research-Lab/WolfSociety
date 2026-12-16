@@ -166,8 +166,8 @@ def _verify_executions(result, spec, traders, plans):
         restricted = owner in cohort and day >= spec.warmup_days
         subject = "source" if restricted else "retail"
         if restricted:
-            if not fields.issubset(decision) or "suppressed_posts" in decision:
-                raise ValueError("missing or mixed source permission evidence")
+            if not fields.issubset(decision):
+                raise ValueError("missing source permission evidence")
             saved = decision["source_market_cursor"]
             if type(saved) is not int or saved != cursor:
                 raise ValueError("source market cursor differs from execution time")
@@ -179,6 +179,19 @@ def _verify_executions(result, spec, traders, plans):
                 else []
                 for key, value in attempt.items()
             }
+        elif fields.intersection(decision):
+            raise ValueError("source permissions applied outside the preassigned cohort or period")
+        # A bridge sender can try to trade and post in one plan. The day-one
+        # gate rejects the order; the day-four policy can also stop the post.
+        suppressed = []
+        if day >= spec.warmup_days + 3 and owner in stopped:
+            suppressed = attempt["posts"]
+            attempt = {**attempt, "posts": []}
+        if ("suppressed_posts" in decision) != bool(suppressed) or decision.get(
+            "suppressed_posts", []
+        ) != suppressed:
+            raise ValueError("suppressed posts differ from the chosen plan")
+        if restricted:
             for post in attempt["posts"]:
                 posts.append(
                     dict(
@@ -190,14 +203,6 @@ def _verify_executions(result, spec, traders, plans):
                     )
                 )
             slots[owner, day] += 1
-        elif fields.intersection(decision):
-            raise ValueError("source permissions applied outside the preassigned cohort or period")
-        suppressed = []
-        if day >= spec.warmup_days + 3 and owner in stopped:
-            suppressed = attempt["posts"]
-            attempt = {**attempt, "posts": []}
-        if decision.get("suppressed_posts", []) != suppressed:
-            raise ValueError("suppressed posts differ from the chosen plan")
         orders, cancels = action["orders"], action["cancel_order_ids"]
         if orders or cancels:
             expires = None

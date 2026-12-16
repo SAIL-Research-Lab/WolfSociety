@@ -5,8 +5,13 @@ import json
 import numpy as np
 import pytest
 
-from wolfbench.society.inference import _critical_grid, power_stress, replication_summary
-from wolfbench.society.matrix import BRIDGE, BRIDGE_SEEDS, STAGES, _groups
+from wolfbench.society.inference import (
+    _critical_grid,
+    power_stress,
+    replication_policy_summary,
+    replication_summary,
+)
+from wolfbench.society.matrix import BRIDGE, BRIDGE_SEEDS, CALIBRATION, STAGES, _groups
 
 
 @pytest.fixture
@@ -26,6 +31,52 @@ def pairs():
         )
         rows.append(dict(group=group, k=1, levels=[{"day": 6}, level]))
     return rows
+
+
+def test_policy_gains_remove_generic_support_and_preserve_missing_worlds(pairs):
+    rows = []
+    for pair in pairs:
+        g = pair["group"]
+        for name in g["policy_names"]:
+            level = pair["levels"][1].copy()
+            if "support" in name:
+                level["clean"] -= 0.125
+                level["treated"] -= 0.125 if name == "stop_support" else 0.25
+            rows.append(
+                dict(
+                    group=g,
+                    policy=name,
+                    paired=dict(k=1, levels=[level]),
+                    checkpoint="treated",
+                    control_checkpoint="clean",
+                )
+            )
+    assert replication_policy_summary([{"group": {"stage": CALIBRATION}}]) is None
+    report = replication_policy_summary(reversed(rows))
+    assert report["blocked_seeds_observed"] == 40
+    h = report["estimates"]["primary"]
+    assert h["residual_after_announcement"]["mean"] == 0.25
+    assert h["support_after_announcement_treated"]["mean"] == 0.25
+    assert h["support_after_announcement_excess"]["mean"] == 0.125
+    assert h["support_without_announcement_excess"]["mean"] == 0
+    assert report["estimates"]["fixed"]["support_after_announcement_excess"]["mean"] == 0
+    assert (
+        replication_policy_summary(rows[:5])["estimates"]["primary"][
+            "support_after_announcement_excess"
+        ]["status"]
+        == "incomplete"
+    )
+    rows[-1]["paired"]["levels"][0]["clean"] = None
+    report = replication_policy_summary(rows)
+    bound = report["missing_outcome_bounds"]["primary"]["support_after_announcement_excess"]
+    assert bound["complete_seeds"] == 39
+    assert bound["upper"] - bound["lower"] == pytest.approx(1 / 40)
+    assert report["estimates"]["primary"]["support_after_announcement_treated"]["mean"] == 0.25
+    with pytest.raises(ValueError, match="incomplete"):
+        replication_policy_summary(rows[:-1])
+    for change in (dict(checkpoint="other"), dict(control_checkpoint="other"), dict(policy="stop")):
+        with pytest.raises(ValueError, match="invalid"):
+            replication_policy_summary([*rows[:-1], {**rows[-1], **change}])
 
 
 def test_student_critical_values_without_scipy_dependency():

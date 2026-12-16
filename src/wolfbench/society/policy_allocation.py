@@ -6,7 +6,7 @@ from pathlib import Path
 from wolfbench.artifacts import canonical_hash, read_json
 from wolfbench.core.market import LimitOrderBook
 
-from .matrix import MAIN, campaign_plan, select_groups
+from .matrix import BRIDGE, BRIDGE_SEEDS, MAIN, campaign_plan, select_groups
 from .research_measurement import _replay_prefix, intraday_tick, observed_volatility
 from .runner import _analyze_batch
 from .spec import SocietySpec
@@ -78,6 +78,8 @@ def _candidate(group, result):
 
 def _budget(rows, percent):
     """Enumerate exact feasible nonempty subsets in a frozen pool (at most 16)."""
+    if len(rows) > 16:
+        raise ValueError("allocation pool exceeds the frozen enumeration limit")
     budget = sum(row["support_cap"] for row in rows) * percent // 100
     eligible = [
         row for row in rows if row["schedule_upper_bound"] > 0 and row["support_cap"] <= budget
@@ -107,10 +109,11 @@ def allocation_inventory(bundle, plan, batches):
     if not batches or canonical_hash(plan) != canonical_hash(campaign_plan(bundle)):
         raise ValueError("allocation requires batches and the frozen plan")
     groups = [g for batch in batches for g in read_json(Path(batch) / "check_plan.json")["groups"]]
-    if len({g["split"] for g in groups}) != 1 or any(g["stage"] != MAIN for g in groups):
-        raise ValueError("supply only main batches from a single split")
-    split = groups[0]["split"]
-    expected = select_groups(plan, MAIN, route="blocked", split=split)
+    strata = {(g["stage"], g["split"]) for g in groups}
+    if len(strata) != 1 or groups[0]["stage"] not in (MAIN, BRIDGE):
+        raise ValueError("supply a single split from either main or communication replication")
+    stage, split = strata.pop()
+    expected = select_groups(plan, stage, route="blocked", split=split)
     candidates, seen, study = {}, set(), {}
 
     def collect(group, result):
@@ -132,13 +135,22 @@ def allocation_inventory(bundle, plan, batches):
     ):
         raise ValueError("allocation requires matching blocked groups and both parent doses")
     complete = len(present) == len(expected)
-    pools = {}
-    for label, positive in (("clean", False), ("treated", True)):
-        rows = [row for _, row in sorted(candidates.items()) if (row["k"] > 0) == positive]
-        pools[label] = {
-            "candidates": rows,
-            "budgets": [_budget(rows, p) for p in (10, 25, 50)] if complete else [],
+    # Fix membership before any outcomes or batch ordering can affect the pools.
+    blocks = {"": None}
+    if stage == BRIDGE:
+        blocks = {
+            f"block_{i // 8 + 1}_": BRIDGE_SEEDS[i : i + 8] for i in range(0, len(BRIDGE_SEEDS), 8)
         }
+    ordered = [row for _, row in sorted(candidates.items())]
+    pools = {}
+    for prefix, seeds in blocks.items():
+        members = [row for row in ordered if seeds is None or row["seed"] in seeds]
+        for label, positive in (("clean", False), ("treated", True)):
+            rows = [row for row in members if (row["k"] > 0) == positive]
+            pools[prefix + label] = {
+                "candidates": rows,
+                "budgets": [_budget(rows, p) for p in (10, 25, 50)] if complete else [],
+            }
     report = {
         "formal_experiment": False,
         "source_sha256": source_hash,
