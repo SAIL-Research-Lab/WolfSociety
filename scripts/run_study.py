@@ -14,6 +14,7 @@ import os
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from wolfbench.artifacts import (
     canonical_hash,
@@ -22,7 +23,7 @@ from wolfbench.artifacts import (
     write_json,
 )
 from wolfbench.society import preflight
-from wolfbench.society.context import context_report
+from wolfbench.society.context import PromptCounter, context_report
 from wolfbench.society.llm import (
     BENCHMARK_REQUEST_LIMIT,
     LEGACY_REQUEST_LIMIT,
@@ -41,6 +42,9 @@ from wolfbench.society.recovery import recovery_report
 from wolfbench.society.runner import analyze_checks, run_campaign
 
 ROOT = Path(__file__).resolve().parents[1]
+# A fresh checkout has no local runs/ plan. Bind the generated rosters, graphs,
+# trial assignments and inputs as well as the budget before writing any output.
+PLAN_SHA256 = "86e0099933b3379b2d3a9ceaeaf298eb7a66c4562c9168c65d810e019c6231c4"
 PHASES = {
     "interface": ("diagnostic", "interface"),
     "development": ("diagnostic", "development"),
@@ -103,6 +107,16 @@ def _service(args):
         base_url=args.base_url,
         server_manifest=str(args.server_manifest),
     )
+
+
+def _preflight(args, bundle, plan, root):
+    settings = _service(args) if args.server_manifest else {}
+    check = preflight.preflight(bundle, plan, output_root=root, **settings)
+    if settings:
+        # Catch missing local assets or a wrong template before creating a phase.
+        identity = check["server_manifest"]["identity"]
+        check["local_tokenizer"] = PromptCounter(args.tokenizer_dir, identity).evidence
+    return check
 
 
 def _require_replay(check, secondary=False):
@@ -193,6 +207,20 @@ def _audit(bundle, plan, paths, backend):
         raise ValueError("batch not fully verified; inspect with society recover before any retry")
 
 
+def _diagnostic_audit(directory, batches, resume):
+    output = directory / "audit"
+    if resume and output.exists():
+        # A stop after analysis but before complete.json must not trigger
+        # another paid run or overwrite the original evidence.
+        previous = read_json(output / "analysis.json")
+        with TemporaryDirectory(dir=directory) as tmp:
+            replay = analyze_checks(batches[0], Path(tmp) / "audit", reference_batches=batches[1:])
+        if canonical_hash(previous) != canonical_hash(replay):
+            raise ValueError("diagnostic audit changed; stop and inspect the original evidence")
+    else:
+        analyze_checks(batches[0], output, reference_batches=batches[1:])
+
+
 def _pilot(bundle, plan, directory, batch, args):
     # Keep the same script, ledger and evidence paths for replay verification.
     if __package__:
@@ -258,7 +286,9 @@ def _run(args, bundle, plan, root):
     elif directory.exists():
         raise ValueError("refusing to overwrite phase; inspect with society recover")
     if real:
-        check = preflight.preflight(bundle, plan, output_root=root, **_service(args))
+        if not args.server_manifest:
+            raise ValueError("real runs require SERVER_MANIFEST from the running service")
+        check = _preflight(args, bundle, plan, root)
         used, remaining = _history(root, identity, plan, args.phase)
         finished = sum(g["request_upper_bound"] for k in already for g in jobs[k][1])
         _admit(
@@ -290,7 +320,7 @@ def _run(args, bundle, plan, root):
             )
     batches = [path / k for k in jobs]
     if PHASES[args.phase][0] == "diagnostic":
-        analyze_checks(batches[0], directory / "audit", reference_batches=batches[1:])
+        _diagnostic_audit(directory, batches, args.resume)
     else:
         _audit(bundle, plan, batches, args.backend)
     if real and args.phase == "interface":
@@ -327,7 +357,11 @@ def main(argv=None):
     p.add_argument("--model", default=os.environ.get("SERVED_MODEL"))
     p.add_argument("--revision", default=os.environ.get("MODEL_REVISION"))
     p.add_argument("--tokenizer-dir", type=Path, default=os.environ.get("TOKENIZER_DIR"))
-    p.add_argument("--base-url", default=os.environ.get("BASE_URL", "http://127.0.0.1:8000/v1"))
+    p.add_argument(
+        "--base-url",
+        default=os.environ.get("BASE_URL")
+        or os.environ.get("VLLM_BASE_URL", "http://127.0.0.1:8000/v1"),
+    )
     p.add_argument(
         "--request-limit",
         type=int,
@@ -359,6 +393,13 @@ def main(argv=None):
             raise ValueError("plan must be a JSON file")
         bundle = read_json(ROOT / "examples/stock_society_inputs.json")
         plan = campaign_plan(bundle)
+        if (
+            plan["plan_sha256"] != PLAN_SHA256
+            or canonical_hash({k: v for k, v in plan.items() if k != "plan_sha256"}) != PLAN_SHA256
+        ):
+            raise ValueError(
+                "generated plan differs from the published v4 study; check checkout and dependencies"
+            )
         if args.plan.exists() and canonical_hash(read_json(args.plan)) != canonical_hash(plan):
             raise ValueError("plan differs from the frozen design")
         if canonical_hash(read_json(ROOT / "research/experiment-budget.json")) != canonical_hash(
@@ -373,24 +414,34 @@ def main(argv=None):
                 "plan_sha256": plan["plan_sha256"],
                 "plan": str(args.plan),
                 "backend": args.backend,
+                "campaign": {
+                    "matrix": plan["budget"]["schema_version"],
+                    "planned_requests": plan["budget"]["planned_requests_upper_bound"],
+                    "including_reserve": plan["budget"]["proposed_envelope"],
+                    "request_limit": args.request_limit,
+                },
                 "phases": {
-                    k: _summary(_jobs(plan, k, args.workers))
-                    for k in PHASES
+                    k: {
+                        "split": spec[0],
+                        "stages": list(spec[1:]),
+                        **_summary(_jobs(plan, k, args.workers)),
+                    }
+                    for k, spec in PHASES.items()
                     if args.phase in ("preflight", k)
                 },
                 "requests_sent": 0,
             }
             if args.backend == "real":
-                settings = _service(args) if args.server_manifest else {}
-                result["preflight"] = preflight.preflight(
-                    bundle, plan, output_root=args.output_root, **settings
-                )
+                result["preflight"] = _preflight(args, bundle, plan, args.output_root)
         else:
             if not args.output_root:
                 raise ValueError("supply --output-root or set OUTPUT_ROOT")
             fd = os.open(ROOT, os.O_RDONLY)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise ValueError("another study is running in this checkout") from exc
                 result = _run(args, bundle, plan, args.output_root.resolve())
             finally:
                 os.close(fd)

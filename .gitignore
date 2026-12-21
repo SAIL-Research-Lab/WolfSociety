@@ -33,6 +33,11 @@ cache/
 tmp/
 test-results/
 checkpoints/
+models/
+campaign-real-requests.db*
+requests.jsonl
+*.json.zst
+*.log
 *.safetensors
 *.ckpt
 *.pt

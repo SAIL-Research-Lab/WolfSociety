@@ -1,6 +1,8 @@
 """Offline templating and budget boundaries. Never use a real model or study ledger."""
 
 import json
+import os
+import site
 import subprocess
 import sys
 from pathlib import Path
@@ -77,7 +79,9 @@ def launch(root, directory):
     manifest = root / "server.json"
     env = dict(
         PYTHON_BIN=str(python),
-        PYTHONPATH=str(root),
+        # The mock service uses a symlink outside the active virtualenv.
+        # Preserve its installed client dependencies and prefer the fixture metadata.
+        PYTHONPATH=os.pathsep.join([str(root), *site.getsitepackages()]),
         VLLM_BIN=str(binary),
         MODEL=str(directory.resolve()),
         SERVED_MODEL=OPTIONS["model"],

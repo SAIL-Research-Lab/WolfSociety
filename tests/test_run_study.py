@@ -1,5 +1,6 @@
 """Phase launcher acceptance checks. No live inference, account or original ledger."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,80 @@ def test_phase_partition_exact_once(design, workers):
     assert sorted(seen) == sorted(canonical_hash(g) for g in plan["groups"])
     assert len(seen) == len(set(seen))
     assert bound == plan["budget"]["planned_requests_upper_bound"]
+
+
+def test_publish_and_verify_full_matrix_before_writing(tmp_path, design, capsys, monkeypatch):
+    plan = design[1]
+    assert plan["plan_sha256"] == study.PLAN_SHA256
+    path = tmp_path / "new.json"
+    argv = ["preflight", "--plan", str(path)]
+    monkeypatch.setattr(study, "campaign_plan", lambda _: plan)
+    study.main(argv)
+    report = json.loads(capsys.readouterr().out)
+    assert not path.exists() and report["requests_sent"] == 0
+    assert report["campaign"]["including_reserve"] == 852993
+    phases = report["phases"]
+    assert list(phases) == list(study.PHASES)
+    assert phases["replication"]["stages"] == ["communication_replication"]
+    assert phases["mechanism"]["split"] == "replication"
+    for key, total in (
+        ("groups", 445),
+        ("full_worlds", 1049),
+        ("extra_tails", 880),
+        ("request_bound", 775448),
+    ):
+        assert sum(x[key] for x in phases.values()) == total
+    # Budget unchanged, no runs/ directory and no trusted local plan.
+    for changed in (dict(plan, groups=[]), dict(plan, plan_sha256="0" * 64)):
+        monkeypatch.setattr(study, "campaign_plan", lambda _, value=changed: value)
+        with pytest.raises(SystemExit):
+            study.main([*argv, "--execute"])
+        assert not path.exists()
+
+
+def test_bad_local_tokenizer_creates_no_phase_or_charges(tmp_path, monkeypatch, design):
+    args = SimpleNamespace(
+        phase="interface",
+        workers=1,
+        backend="real",
+        reviewed=False,
+        secondary_reviewed=False,
+        resume=False,
+        server_manifest="launch.json",
+        model="model",
+        revision="r",
+        base_url="http://localhost:8000/v1",
+        tokenizer_dir=tmp_path / "absent",
+    )
+    monkeypatch.setattr(
+        study.preflight, "preflight", lambda *a, **k: {"server_manifest": {"identity": {}}}
+    )
+    monkeypatch.setattr(study, "run_campaign", lambda *a, **k: pytest.fail("sent request"))
+    with pytest.raises(FileNotFoundError):
+        study._run(args, *design, tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_resume_after_diagnostic_before_receipt(tmp_path, monkeypatch):
+    batch = tmp_path / "batch"
+    calls = []
+
+    def analyze(path, directory, reference_batches):
+        calls.append(path)
+        assert path == batch and not reference_batches
+        directory.mkdir()
+        value = {"engineering_passed": True, "verified": [1, 2]}
+        write_json(directory / "analysis.json", value)
+        return value
+
+    monkeypatch.setattr(study, "analyze_checks", analyze)
+    study._diagnostic_audit(tmp_path, [batch], False)
+    study._diagnostic_audit(tmp_path, [batch], True)
+    path = tmp_path / "audit/analysis.json"
+    path.write_text("{}")
+    with pytest.raises(ValueError, match="diagnostic audit changed"):
+        study._diagnostic_audit(tmp_path, [batch], True)
+    assert len(calls) == 3 and path.read_text() == "{}"
 
 
 def test_mock_default_dry_run_then_single_pilot(tmp_path, monkeypatch, design, capsys):

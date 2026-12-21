@@ -12,12 +12,16 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: ${{ matrix.python }}
           cache: pip
       - name: Install study and test dependencies
         run: python -m pip install -e '.[dev]'
@@ -27,16 +31,21 @@ jobs:
         run: |
           python -m ruff check src scripts tests
           python -m ruff format --check src scripts tests
-      - name: Verify the frozen plan and a Mock interface world
+      - name: Verify the published launcher, mock interface and paired rule example
         run: |
-          python -m wolfbench society plan --output runs/ci-plan.json
-          python -m wolfbench society preflight --plan runs/ci-plan.json
-          python -m wolfbench society run --plan runs/ci-plan.json --stage interface --output runs/ci-pilot
-          python -m wolfbench society analyze --batch runs/ci-pilot --output runs/ci-audit
-          python -m wolfbench society recover --plan runs/ci-plan.json --stage interface --backend mock --batches runs/ci-pilot --output runs/ci-inventory.json
+          python -B scripts/run_study.py preflight --execute
+          python -B scripts/run_study.py preflight --backend real
+          python -B scripts/run_study.py interface --backend mock --output-root runs/mock --execute
+          python -m wolfbench society recover --plan runs/plan-v4.json --stage interface --backend mock --batches runs/mock/interface/batches/* --output runs/ci-inventory.json
           python -c "import json; assert json.load(open('runs/ci-inventory.json'))['selected']['completed_groups'] == 1"
+          python -m wolfbench society run --plan runs/plan-v4.json --stage development --backend mock --retail 20 --llm-count 0 --seed 101 --output runs/demo
+          python -m wolfbench society analyze --batch runs/demo --output runs/demo-audit
+          python -B scripts/audit_feedback.py --plan runs/plan-v4.json --batches runs/demo --output runs/demo-feedback.json
+          python -c "import json; assert len(json.load(open('runs/demo-feedback.json'))['pairs']) == 4"
+          test ! -e runs/campaign-real-requests.db
           python -m wolfbench society power > runs/ci-design.json
       - name: Validate optional service scripts
         run: |
+          bash -n .env.example
           bash -n scripts/serve_vllm.sh
           bash -n scripts/benchmark_vllm.sh

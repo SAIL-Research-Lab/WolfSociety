@@ -416,17 +416,19 @@ class _HTTPTransport:
                 target += "?" + parsed.query
             connection.request("POST", target, body=body, headers=dict(headers))
             sock.settimeout(remaining())
-            response = connection.getresponse()
-            chunks = []
-            while not response.isclosed():
-                sock.settimeout(remaining())
-                chunk = response.read1(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-            if response.length not in (None, 0):
-                raise http.client.IncompleteRead(b"".join(chunks), response.length)
-            result = HTTPResult(response.status, b"".join(chunks), dict(response.getheaders()))
+            # Some Python versions leave the response open after read1 consumes
+            # Content-Length. Finish it before returning the socket to the pool.
+            with connection.getresponse() as response:
+                chunks = []
+                while not response.isclosed() and response.length != 0:
+                    sock.settimeout(remaining())
+                    chunk = response.read1(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                if response.length not in (None, 0):
+                    raise http.client.IncompleteRead(b"".join(chunks), response.length)
+                result = HTTPResult(response.status, b"".join(chunks), dict(response.getheaders()))
             reusable = response.status == 200 and not response.will_close
             return result
         finally:

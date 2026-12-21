@@ -1,5 +1,6 @@
 """CPU-only transport, ledger durability and process-contention regression tests."""
 
+import http.client
 import json
 import multiprocessing
 import os
@@ -169,6 +170,23 @@ def http_endpoint():
         server.shutdown()
         server.server_close()
         worker.join(5)
+
+
+def test_keepalive_finishes_response_even_when_read1_does_not(http_endpoint, monkeypatch):
+    server, url = http_endpoint
+
+    def read1(self, size):
+        # CPython 3.12.0 leaves fp open after the last fixed-length block.
+        data = self.fp.read1(min(self.length, size))
+        self.length -= len(data)
+        return data
+
+    monkeypatch.setattr(http.client.HTTPResponse, "read1", read1)
+    with VLLMBackend("fixture", base_url=url, retries=0) as backend:
+        for i in range(2):
+            request = DecisionRequest(str(i), "system", "user", i)
+            assert backend.generate_batch([request], SCHEMA) == [{"seed": i}]
+    assert (server.connections, server.calls) == (1, 2)
 
 
 def test_http_keepalive_no_response_cache_and_bounded_memory(http_endpoint, tmp_path):
